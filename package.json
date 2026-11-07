@@ -1,0 +1,37 @@
+{
+  "name": "free-vpn-choose",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Browse and test public VPN subscription nodes",
+  "main": "desktop/main.cjs",
+  "workspaces": [
+    "web"
+  ],
+  "scripts": {
+    "dev": "concurrently -k \"npm:dev:server\" \"npm:dev:web\"",
+    "dev:server": "node --watch server/index.js",
+    "dev:web": "npm --prefix web run dev",
+    "build": "npm --prefix web run build",
+    "start": "node server/index.js",
+    "test": "node --test server/*.test.js && npm --prefix web test",
+    "desktop": "npm run build && electron .",
+    "desktop:pack": "npm run build && electron-builder --dir",
+    "desktop:dist": "npm run build && electron-builder --win",
+    "test:desktop": "npm run build && node scripts/test-desktop.cjs"
+  },
+  "dependencies": {
+    "@pkgship/mihomo": "^1.19.31",
+    "compression": "^1.8.1",
+    "express": "^5.2.1",
+    "geoip-lite": "^2.0.3",
+    "yaml": "^2.9.1"
+  },
+  "devDependencies": {
+    "concurrently": "^9.2.1",
+    "electron": "^45.2.3",
+    "electron-builder": "^26.18.0"
+  },
+  "overrides": {
+    "minimist": "^1.2.8"
+  }
+}

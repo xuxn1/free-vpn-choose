@@ -1,0 +1,44 @@
+appId: com.freevpnchoose.desktop
+productName: 节点调度台
+directories:
+  output: release
+  buildResources: assets
+files:
+  - desktop/**/*
+  - server/**/*.js
+  - '!server/**/*.test.js'
+  - web/dist/**/*
+  - config.js
+  - assets/icon.png
+  - assets/icon.ico
+  - package.json
+asar: true
+asarUnpack:
+  - node_modules/@pkgship/mihomo-*/**/*
+win:
+  icon: assets/icon.ico
+  target:
+    - target: nsis
+      arch: [x64]
+    - target: portable
+      arch: [x64]
+  signAndEditExecutable: true
+nsis:
+  artifactName: FreeVPNChoose-${version}-${arch}-nsis.${ext}
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: 节点调度台
+  installerLanguages: [zh_CN, en_US]
+portable:
+  artifactName: FreeVPNChoose-${version}-${arch}-portable.${ext}
+mac:
+  icon: assets/icon.png
+  category: public.app-category.utilities
+  target: [dmg]
+linux:
+  icon: assets/icon.png
+  category: Utility
+  target: [AppImage]

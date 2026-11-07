@@ -1,0 +1,733 @@
+import * as VTable from '@visactor/vtable';
+import {
+  Activity,
+  ArrowDownUp,
+  Check,
+  ChevronDown,
+  Clipboard,
+  Copy,
+  Download,
+  ExternalLink,
+  Filter,
+  Globe2,
+  LoaderCircle,
+  RefreshCw,
+  Search,
+  Server,
+  Wifi,
+  X,
+  Zap,
+  createIcons
+} from 'lucide';
+import './style.css';
+
+const icons = {
+  Activity,
+  ArrowDownUp,
+  Check,
+  ChevronDown,
+  Clipboard,
+  Copy,
+  Download,
+  ExternalLink,
+  Filter,
+  Globe2,
+  LoaderCircle,
+  RefreshCw,
+  Search,
+  Server,
+  Wifi,
+  X,
+  Zap
+};
+
+const targets = ['google', 'telegram', 'cloudflare'];
+const sortFields = new Set(['name', 'protocol', 'location', 'ip', 'googleMs', 'telegramMs', 'cloudflareMs', 'source']);
+const regionNames = new Intl.DisplayNames(['zh-CN'], { type: 'region' });
+const state = {
+  nodes: [],
+  filtered: [],
+  selectedIds: new Set(),
+  scope: 'active',
+  query: '',
+  protocol: 'all',
+  country: 'all',
+  result: 'all',
+  mode: 'quick',
+  sortField: 'googleMs',
+  sortOrder: 'asc',
+  updatedAt: null,
+  sourceCount: 0,
+  status: null,
+  network: null,
+  loading: true,
+  refreshing: false,
+  testing: false,
+  legacyLoading: false
+};
+
+let table;
+let requestId = 0;
+let pollBusy = false;
+let searchTimer;
+let toastTimer;
+
+document.querySelector('#app').innerHTML = `
+  <header class="app-header">
+    <div class="brand">
+      <span class="brand-symbol" aria-hidden="true"><span></span><span></span><span></span></span>
+      <div class="brand-copy">
+        <strong>节点调度台</strong>
+        <a href="https://github.com/Hidashimora/free-vpn-anti-rkn" target="_blank" rel="noopener noreferrer" title="查看订阅数据源">Hidashimora / free-vpn-anti-rkn <i data-lucide="external-link"></i></a>
+      </div>
+    </div>
+    <div class="header-right">
+      <span class="sync-status" id="syncStatus"><span class="status-dot"></span><span id="syncText">正在连接</span></span>
+      <span class="last-updated" id="lastUpdated">等待数据</span>
+    </div>
+  </header>
+
+  <main class="workspace">
+    <section class="overview" aria-label="节点概览">
+      <div class="overview-title">
+        <span class="eyebrow">NODE DIRECTORY</span>
+        <h1>订阅节点</h1>
+      </div>
+      <dl class="metrics">
+        <div><dt>节点总数</dt><dd id="metricTotal">--</dd></div>
+        <div><dt>测速可用</dt><dd id="metricReady">--</dd></div>
+        <div><dt>覆盖地区</dt><dd id="metricRegions">--</dd></div>
+        <div><dt>订阅文件</dt><dd id="metricSources">--</dd></div>
+      </dl>
+    </section>
+
+    <section class="controls" aria-label="节点筛选和操作">
+      <div class="controls-primary">
+        <div class="segmented" role="group" aria-label="订阅范围">
+          <button class="segment active" type="button" data-scope="active" aria-pressed="true">当前订阅</button>
+          <button class="segment" type="button" data-scope="all" aria-pressed="false">包含历史文件</button>
+        </div>
+        <label class="search-field">
+          <i data-lucide="search" aria-hidden="true"></i>
+          <input id="searchInput" type="search" autocomplete="off" placeholder="搜索节点、IP、地点、来源" aria-label="搜索节点" />
+        </label>
+        <button class="button button-subtle" id="refreshButton" type="button" title="重新读取订阅文件"><i data-lucide="refresh-cw"></i><span>刷新订阅</span></button>
+      </div>
+
+      <div class="controls-secondary">
+        <div class="filter-group">
+          <span class="filter-label"><i data-lucide="filter" aria-hidden="true"></i> 筛选</span>
+          <label class="select-wrap"><span class="sr-only">协议</span><select id="protocolFilter"><option value="all">全部协议</option></select><i data-lucide="chevron-down" aria-hidden="true"></i></label>
+          <label class="select-wrap"><span class="sr-only">地区</span><select id="countryFilter"><option value="all">全部地区</option></select><i data-lucide="chevron-down" aria-hidden="true"></i></label>
+          <label class="select-wrap"><span class="sr-only">测速结果</span><select id="resultFilter"><option value="all">全部状态</option><option value="available">可用</option><option value="failed">异常 / 不稳定</option><option value="untested">未测速</option></select><i data-lucide="chevron-down" aria-hidden="true"></i></label>
+        </div>
+        <div class="sort-group">
+          <span class="filter-label"><i data-lucide="arrow-down-up" aria-hidden="true"></i> 排序</span>
+          <label class="select-wrap sort-select"><span class="sr-only">排序字段</span><select id="sortField"><option value="googleMs">Google 延迟</option><option value="telegramMs">Telegram 延迟</option><option value="cloudflareMs">Cloudflare 延迟</option><option value="name">节点名称</option><option value="protocol">协议</option><option value="location">地点</option><option value="ip">IP / 地址</option><option value="source">来源</option></select><i data-lucide="chevron-down" aria-hidden="true"></i></label>
+          <label class="select-wrap direction-select"><span class="sr-only">排序方向</span><select id="sortOrder"><option value="asc">升序</option><option value="desc">降序</option></select><i data-lucide="chevron-down" aria-hidden="true"></i></label>
+        </div>
+      </div>
+
+      <div class="network-strip">
+        <div class="network-label"><i data-lucide="wifi" aria-hidden="true"></i><span>测速出口</span></div>
+        <label class="select-wrap network-select"><span class="sr-only">测速网卡</span><select id="networkInterface"><option value="">系统默认</option></select><i data-lucide="chevron-down" aria-hidden="true"></i></label>
+        <span class="network-ip" id="networkIp">出口 IP：--</span>
+        <span class="network-note" id="networkNote"></span>
+      </div>
+
+      <div class="action-bar">
+        <div class="selection-tools">
+          <label class="select-all"><input type="checkbox" id="selectAll" /><span>全选当前结果</span></label>
+          <span class="selection-count" id="selectionCount">已选 0 条</span>
+          <button class="button button-quiet" type="button" id="clearSelection" disabled>清空选择</button>
+        </div>
+        <div class="action-buttons">
+          <button class="button button-quiet" type="button" id="copySelected" disabled title="复制已选节点链接"><i data-lucide="copy"></i><span>复制所选</span></button>
+          <button class="button button-quiet" type="button" id="copyFiltered" title="复制当前筛选结果的链接"><i data-lucide="clipboard"></i><span>复制列表</span></button>
+          <div class="segmented test-mode" role="group" aria-label="测速模式">
+            <button class="segment active" type="button" data-mode="quick" aria-pressed="true" title="每个目标测 1 次，同时测速 4 个节点">快速</button>
+            <button class="segment" type="button" data-mode="accurate" aria-pressed="false" title="每个目标测 3 次取中位数，同时测速 2 个节点">精准</button>
+          </div>
+          <button class="button button-outline" type="button" id="testSelected" disabled title="测速已选节点"><i data-lucide="activity"></i><span>测速所选</span></button>
+          <button class="button button-primary" type="button" id="testFiltered" title="测速当前筛选结果"><i data-lucide="zap"></i><span>测速列表</span></button>
+          <div class="export-wrap" id="exportWrap">
+            <button class="button button-outline" type="button" id="exportButton" aria-expanded="false" aria-haspopup="true" title="导出节点订阅"><i data-lucide="download"></i><span>导出</span><i data-lucide="chevron-down" class="button-chevron"></i></button>
+            <div class="export-menu" id="exportMenu" hidden>
+              <label class="menu-label" for="exportRange">导出范围</label>
+              <select id="exportRange"><option value="filtered">当前筛选结果</option><option value="selected" disabled>已选节点</option></select>
+              <div class="menu-divider"></div>
+              <button type="button" data-export="links"><span>原始链接</span><small>TXT · v2rayN 直接导入</small></button>
+              <button type="button" data-export="base64"><span>Base64 订阅</span><small>TXT · 订阅地址内容</small></button>
+              <button type="button" data-export="clash"><span>Clash 配置</span><small>YAML · 兼容节点</small></button>
+              <div class="menu-divider"></div>
+              <button type="button" data-copy-export="base64"><span>复制 Base64 订阅</span></button>
+              <button type="button" data-copy-export="clash"><span>复制 Clash YAML</span></button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="notice-area" id="noticeArea" aria-live="polite"></section>
+
+    <section class="table-section" aria-label="节点列表">
+      <div class="table-heading">
+        <div><h2>节点列表</h2><span class="table-count" id="tableCount">正在加载</span></div>
+        <span class="table-hint">响应延迟 · ms</span>
+      </div>
+      <div class="table-viewport" id="tableViewport">
+        <div class="table-host" id="tableHost"></div>
+        <div class="table-empty" id="tableEmpty" hidden>
+          <i data-lucide="server" aria-hidden="true"></i>
+          <strong id="emptyTitle">没有节点</strong>
+          <span id="emptyDescription">请调整筛选条件。</span>
+        </div>
+      </div>
+      <div class="table-footer"><span id="footerSummary">--</span><span>节点链接可直接粘贴至 v2rayN</span></div>
+    </section>
+  </main>
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+`;
+
+createIcons({ icons, attrs: { 'stroke-width': 1.8, 'aria-hidden': 'true' } });
+
+const $ = selector => document.querySelector(selector);
+
+async function request(path, options = {}) {
+  const response = await fetch(path, options);
+  if (!response.ok) {
+    let message = `请求失败（${response.status}）`;
+    try {
+      const body = await response.json();
+      message = body.error || body.message || message;
+    } catch {}
+    throw new Error(message);
+  }
+  return response;
+}
+
+function showToast(message, error = false) {
+  const toast = $('#toast');
+  toast.textContent = message;
+  toast.classList.toggle('is-error', error);
+  toast.classList.add('visible');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => toast.classList.remove('visible'), 3500);
+}
+
+function formatTime(value) {
+  if (!value) return '尚未更新';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return '尚未更新';
+  return new Intl.DateTimeFormat('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }).format(date);
+}
+
+function formatLatency(test) {
+  if (Number.isFinite(test?.latency) && test.latency >= 0) return `${Math.round(test.latency)} ms`;
+  switch (test?.status) {
+    case 'timeout': return '超时';
+    case 'error':
+    case 'failed': return test.error?.includes('超时') ? '超时' : '失败';
+    case 'unstable': return '不稳定';
+    case 'unsupported': return '不支持';
+    case 'testing':
+    case 'pending': return '测速中';
+    case 'unavailable': return '不可用';
+    default: return '--';
+  }
+}
+
+function latencyValue(test) {
+  return Number.isFinite(test?.latency) && test.latency >= 0 ? test.latency : null;
+}
+
+function countryLabel(country) {
+  if (!country) return '';
+  try { return regionNames.of(country.toUpperCase()) || country; }
+  catch { return country; }
+}
+
+function normalizeNode(node) {
+  const location = [countryLabel(node.country), node.city].filter(Boolean).join(' · ') || '未知地区';
+  return {
+    ...node,
+    id: String(node.id),
+    name: node.name || `${node.protocol || '节点'} ${node.host || ''}`,
+    protocol: (node.protocol || '未知').toUpperCase(),
+    location,
+    ip: node.ip || node.host || '--',
+    source: node.source || '--',
+    googleMs: latencyValue(node.tests?.google),
+    telegramMs: latencyValue(node.tests?.telegram),
+    cloudflareMs: latencyValue(node.tests?.cloudflare),
+    googleDisplay: formatLatency(node.tests?.google),
+    telegramDisplay: formatLatency(node.tests?.telegram),
+    cloudflareDisplay: formatLatency(node.tests?.cloudflare),
+    copyAction: '复制',
+    selected: state.selectedIds.has(String(node.id))
+  };
+}
+
+function compareText(a, b) {
+  return String(a ?? '').localeCompare(String(b ?? ''), 'zh-CN', { numeric: true });
+}
+
+function compareLatency(a, b) {
+  const validA = typeof a === 'number' && Number.isFinite(a);
+  const validB = typeof b === 'number' && Number.isFinite(b);
+  if (!validA && !validB) return 0;
+  if (!validA) return 1;
+  if (!validB) return -1;
+  return a - b;
+}
+
+function vtableComparator(compare) {
+  return (a, b, order) => {
+    const result = compare(a, b);
+    // Keep unavailable latencies at the end in both directions.
+    if (compare === compareLatency && (a == null || b == null)) return Math.sign(result);
+    return Math.sign(order === 'desc' ? -result : result);
+  };
+}
+
+const latencyStyle = displayField => ({ row, col, table: currentTable }) => {
+  if (row === 0) return '#334d4b';
+  const record = currentTable.getCellOriginRecord(col, row);
+  const value = record?.[displayField];
+  if (value === '超时' || value === '失败' || value === '不支持' || value === '不可用') return '#bf7046';
+  if (value === '不稳定') return '#a4812d';
+  if (value === '测速中') return '#4a8b9a';
+  if (value === '--') return '#95a4a1';
+  return '#167a6a';
+};
+
+const columns = [
+  { field: 'selected', title: '', width: 48, headerType: 'checkbox', cellType: 'checkbox', checked: ({ dataValue }) => Boolean(dataValue), disableColumnResize: true },
+  { field: 'name', title: '节点名称', width: 265, sort: vtableComparator(compareText), style: { fontWeight: 600, color: '#243d3a' } },
+  { field: 'protocol', title: '协议', width: 105, sort: vtableComparator(compareText), style: { color: '#506a65' } },
+  { field: 'location', title: '地点', width: 180, sort: vtableComparator(compareText) },
+  { field: 'ip', title: 'IP / 地址', width: 166, sort: vtableComparator(compareText), style: { fontFamily: 'Consolas, monospace', fontSize: 12, color: '#59716c' } },
+  { field: 'googleMs', title: 'Google', width: 111, sort: vtableComparator(compareLatency), fieldFormat: record => record.googleDisplay, style: { color: latencyStyle('googleDisplay'), fontWeight: 600 } },
+  { field: 'telegramMs', title: 'Telegram', width: 122, sort: vtableComparator(compareLatency), fieldFormat: record => record.telegramDisplay, style: { color: latencyStyle('telegramDisplay'), fontWeight: 600 } },
+  { field: 'cloudflareMs', title: 'Cloudflare', width: 130, sort: vtableComparator(compareLatency), fieldFormat: record => record.cloudflareDisplay, style: { color: latencyStyle('cloudflareDisplay'), fontWeight: 600 } },
+  { field: 'source', title: '来源文件', width: 180, sort: vtableComparator(compareText), style: { color: '#70847f', fontSize: 12 } },
+  { field: 'copyAction', title: '', width: 64, disableColumnResize: true, style: { color: '#0c8172', fontWeight: 600, textAlign: 'center', cursor: 'pointer' } }
+];
+
+function makeTable() {
+  table = new VTable.ListTable({
+    container: $('#tableHost'),
+    columns,
+    records: [],
+    widthMode: 'standard',
+    heightMode: 'standard',
+    defaultRowHeight: 47,
+    defaultHeaderRowHeight: 46,
+    frozenColCount: window.matchMedia('(max-width: 760px)').matches ? 1 : 2,
+    hover: { highlightMode: 'row' },
+    select: { highlightMode: 'row', headerSelectMode: 'body' },
+    sortState: { field: state.sortField, order: state.sortOrder },
+    theme: {
+      defaultStyle: { fontFamily: 'Arial, "Microsoft YaHei", sans-serif', fontSize: 13, color: '#344d48', bgColor: '#ffffff', borderColor: '#e8eeeb', padding: [0, 12, 0, 12] },
+      headerStyle: { fontFamily: 'Arial, "Microsoft YaHei", sans-serif', fontSize: 12, fontWeight: 600, color: '#637a74', bgColor: '#f7faf8', borderColor: '#e0e9e5', padding: [0, 12, 0, 12] },
+      bodyStyle: { bgColor: '#ffffff', borderColor: '#edf1ef' },
+      selectionStyle: { cellBgColor: 'rgba(10, 127, 111, 0.07)', cellBorderColor: '#a4d5c9' },
+      frameStyle: { borderColor: '#e0e9e5', borderLineWidth: 0 }
+    }
+  });
+
+  table.on(VTable.TABLE_EVENT_TYPE.CHECKBOX_STATE_CHANGE, event => {
+    if (event.row === 0) {
+      for (const node of state.filtered) {
+        node.selected = event.checked;
+        if (event.checked) state.selectedIds.add(node.id);
+        else state.selectedIds.delete(node.id);
+      }
+    } else {
+      const node = table.getCellOriginRecord(event.col, event.row);
+      if (!node) return;
+      node.selected = event.checked;
+      if (event.checked) state.selectedIds.add(node.id);
+      else state.selectedIds.delete(node.id);
+    }
+    renderSelection();
+  });
+
+  table.on(VTable.TABLE_EVENT_TYPE.CLICK_CELL, event => {
+    if (event.row < 1 || event.col !== columns.length - 1) return;
+    const node = table.getCellOriginRecord(event.col, event.row);
+    if (node?.link) copyLinks([node]);
+  });
+
+  table.on(VTable.TABLE_EVENT_TYPE.SORT_CLICK, event => {
+    if (!sortFields.has(event.field)) return;
+    state.sortField = event.field;
+    state.sortOrder = event.order === 'desc' ? 'desc' : 'asc';
+    $('#sortField').value = state.sortField;
+    $('#sortOrder').value = state.sortOrder;
+  });
+}
+
+function renderFilterOptions() {
+  const protocolSelect = $('#protocolFilter');
+  const countrySelect = $('#countryFilter');
+  const protocols = [...new Set(state.nodes.map(node => node.protocol).filter(Boolean))].sort(compareText);
+  const countries = [...new Set(state.nodes.map(node => node.country).filter(Boolean))].sort(compareText);
+  protocolSelect.replaceChildren(new Option('全部协议', 'all'), ...protocols.map(value => new Option(value, value)));
+  countrySelect.replaceChildren(new Option('全部地区', 'all'), ...countries.map(value => new Option(countryLabel(value), value)));
+  if (!protocols.includes(state.protocol)) state.protocol = 'all';
+  if (!countries.includes(state.country)) state.country = 'all';
+  protocolSelect.value = state.protocol;
+  countrySelect.value = state.country;
+}
+
+function matchesResult(node) {
+  if (state.result === 'all') return true;
+  const tests = targets.map(target => node.tests?.[target]);
+  if (state.result === 'available') return tests.some(test => test?.status === 'ok' || Number.isFinite(test?.latency));
+  if (state.result === 'failed') return tests.some(test => ['timeout', 'error', 'failed', 'unstable', 'unsupported', 'unavailable'].includes(test?.status));
+  return tests.every(test => !test || ['untested', 'pending'].includes(test.status));
+}
+
+function applyFilters() {
+  const query = state.query.trim().toLocaleLowerCase();
+  state.filtered = state.nodes.filter(node => {
+    if (state.protocol !== 'all' && node.protocol !== state.protocol) return false;
+    if (state.country !== 'all' && node.country !== state.country) return false;
+    if (!matchesResult(node)) return false;
+    if (!query) return true;
+    return [node.name, node.host, node.ip, node.location, node.protocol, node.source, node.port].some(value => String(value ?? '').toLocaleLowerCase().includes(query));
+  });
+  table.setRecords(state.filtered, { sortState: { field: state.sortField, order: state.sortOrder } });
+  const empty = state.filtered.length === 0;
+  $('#tableEmpty').hidden = !empty;
+  $('#emptyTitle').textContent = state.loading ? '正在读取节点' : state.nodes.length === 0 ? '暂无节点' : '没有匹配的节点';
+  $('#emptyDescription').textContent = state.loading ? '请稍候。' : state.nodes.length === 0 ? '点击刷新订阅读取数据。' : '请调整搜索词或筛选条件。';
+  $('#tableCount').textContent = `${state.filtered.length.toLocaleString('zh-CN')} 条${state.filtered.length !== state.nodes.length ? ` / 共 ${state.nodes.length.toLocaleString('zh-CN')} 条` : ''}`;
+  $('#footerSummary').textContent = `${state.filtered.length.toLocaleString('zh-CN')} 条当前结果 · ${state.selectedIds.size.toLocaleString('zh-CN')} 条已选`;
+  $('#copyFiltered').disabled = empty;
+  $('#testFiltered').disabled = empty || state.testing;
+  $('#exportButton').disabled = empty;
+  renderSelection();
+}
+
+function renderSelection() {
+  const count = state.selectedIds.size;
+  const visibleSelected = state.filtered.filter(node => state.selectedIds.has(node.id)).length;
+  const selectAll = $('#selectAll');
+  selectAll.checked = state.filtered.length > 0 && visibleSelected === state.filtered.length;
+  selectAll.indeterminate = visibleSelected > 0 && visibleSelected < state.filtered.length;
+  selectAll.disabled = state.filtered.length === 0;
+  $('#selectionCount').textContent = `已选 ${count.toLocaleString('zh-CN')} 条`;
+  $('#clearSelection').disabled = count === 0;
+  $('#copySelected').disabled = count === 0;
+  $('#testSelected').disabled = count === 0 || state.testing || state.refreshing || state.status?.probeAvailable === false;
+  $('#exportRange').querySelector('[value="selected"]').disabled = count === 0;
+  if (!count && $('#exportRange').value === 'selected') $('#exportRange').value = 'filtered';
+  $('#footerSummary').textContent = `${state.filtered.length.toLocaleString('zh-CN')} 条当前结果 · ${count.toLocaleString('zh-CN')} 条已选`;
+}
+
+function renderMetrics() {
+  $('#metricTotal').textContent = state.nodes.length.toLocaleString('zh-CN');
+  $('#metricReady').textContent = state.nodes.filter(node => targets.some(target => node.tests?.[target]?.status === 'ok' || Number.isFinite(node.tests?.[target]?.latency))).length.toLocaleString('zh-CN');
+  $('#metricRegions').textContent = new Set(state.nodes.map(node => node.country).filter(Boolean)).size.toLocaleString('zh-CN');
+  $('#metricSources').textContent = Number(state.sourceCount || 0).toLocaleString('zh-CN');
+  $('#lastUpdated').textContent = `数据更新 ${formatTime(state.updatedAt)}`;
+}
+
+function renderStatus() {
+  const status = state.status;
+  state.testing = Boolean(status?.testing);
+  if (typeof status?.legacyLoading === 'boolean') state.legacyLoading = status.legacyLoading;
+  const busy = state.refreshing || state.testing;
+  $('#syncStatus').classList.toggle('is-busy', busy);
+  $('#syncStatus').classList.toggle('is-error', Boolean(status?.sourceError));
+  $('#syncText').textContent = state.refreshing ? '正在刷新订阅' : state.testing ? '正在测速' : status?.sourceError ? '部分订阅失败' : '数据已连接';
+  $('#refreshButton').disabled = state.refreshing;
+  $('#refreshButton').classList.toggle('is-spinning', state.refreshing);
+  $('#testFiltered').disabled = state.filtered.length === 0 || busy || status?.probeAvailable === false;
+  $('#testSelected').disabled = state.selectedIds.size === 0 || busy || status?.probeAvailable === false;
+  const progress = status?.progress;
+  const notices = [];
+  if (state.testing && progress?.total) {
+    notices.push(`<div class="notice progress-notice"><div><strong>正在测速</strong><span>${Number(progress.done || 0).toLocaleString('zh-CN')} / ${Number(progress.total).toLocaleString('zh-CN')}</span></div><div class="progress-track"><span style="width:${Math.min(100, Math.max(0, (progress.done || 0) / progress.total * 100))}%"></span></div></div>`);
+  }
+  if (state.scope === 'all' && state.legacyLoading) notices.push('<div class="notice notice-info">正在读取历史文件，节点列表会继续更新。</div>');
+  if (status?.probeAvailable === false) notices.push(`<div class="notice notice-warning" id="probeNotice"></div>`);
+  if (status?.sourceError) notices.push(`<div class="notice notice-warning" id="sourceNotice"></div>`);
+  if (state.network?.warning) notices.push(`<div class="notice notice-warning" id="networkNotice"></div>`);
+  $('#noticeArea').innerHTML = notices.join('');
+  if ($('#probeNotice')) $('#probeNotice').textContent = status.probeMessage || '测速服务当前不可用。';
+  if ($('#sourceNotice')) $('#sourceNotice').textContent = typeof status.sourceError === 'string' ? status.sourceError : '部分订阅读取失败，请稍后刷新。';
+  if ($('#networkNotice')) $('#networkNotice').textContent = state.network.warning;
+  renderSelection();
+}
+
+function renderNetwork() {
+  const network = state.network;
+  if (!network) return;
+  const select = $('#networkInterface');
+  const interfaces = Array.isArray(network.interfaces) ? network.interfaces.filter(item => !item.internal).sort((a, b) => Number(Boolean(b.physical)) - Number(Boolean(a.physical))) : [];
+  select.replaceChildren(new Option('系统默认', ''), ...interfaces.map(item => new Option(`${item.name} · ${item.address}${item.physical === false ? ' · 虚拟' : ''}`, item.name)));
+  select.value = network.selectedInterface || '';
+  $('#networkIp').textContent = `出口 IP：${network.directIp || '--'}`;
+  $('#networkNote').textContent = network.selectedInterface ? '已指定网卡' : '使用系统路由';
+  renderStatus();
+}
+
+async function loadNodes() {
+  const currentId = ++requestId;
+  try {
+    const response = await request(`/api/nodes?scope=${state.scope}`);
+    const data = await response.json();
+    if (currentId !== requestId) return;
+    state.nodes = (Array.isArray(data.nodes) ? data.nodes : []).map(normalizeNode);
+    const ids = new Set(state.nodes.map(node => node.id));
+    for (const id of state.selectedIds) if (!ids.has(id)) state.selectedIds.delete(id);
+    for (const node of state.nodes) node.selected = state.selectedIds.has(node.id);
+    state.updatedAt = data.updatedAt;
+    state.sourceCount = data.sourceCount || 0;
+    if (typeof data.legacyLoading === 'boolean') state.legacyLoading = data.legacyLoading;
+    state.loading = false;
+    renderFilterOptions();
+    applyFilters();
+    renderMetrics();
+    renderStatus();
+  } catch (error) {
+    if (currentId !== requestId) return;
+    state.loading = false;
+    $('#tableEmpty').hidden = false;
+    $('#emptyTitle').textContent = '读取节点失败';
+    $('#emptyDescription').textContent = error.message;
+    showToast(`读取节点失败：${error.message}`, true);
+  }
+}
+
+async function loadStatus() {
+  try {
+    const response = await request('/api/status');
+    state.status = await response.json();
+    state.refreshing = Boolean(state.status.refreshing);
+    renderStatus();
+  } catch {
+    $('#syncStatus').classList.add('is-error');
+    $('#syncText').textContent = '服务未连接';
+  }
+}
+
+async function loadNetwork() {
+  try {
+    const response = await request('/api/network');
+    state.network = await response.json();
+    renderNetwork();
+  } catch {
+    $('#networkNote').textContent = '测速出口不可用';
+  }
+}
+
+async function copyLinks(nodes) {
+  const links = nodes.map(node => node.link).filter(Boolean);
+  if (links.length === 0) return showToast('没有可复制的节点链接', true);
+  try {
+    await navigator.clipboard.writeText(links.join('\n'));
+    showToast(`已复制 ${links.length.toLocaleString('zh-CN')} 条节点链接`);
+  } catch {
+    showToast('复制失败，请检查浏览器剪贴板权限', true);
+  }
+}
+
+function selectedNodes() {
+  return state.nodes.filter(node => state.selectedIds.has(node.id));
+}
+
+async function runTest(nodes) {
+  if (nodes.length === 0) return;
+  try {
+    const response = await request('/api/test', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ids: nodes.map(node => node.id), scope: state.scope, target: 'all', mode: state.mode })
+    });
+    const data = await response.json().catch(() => ({}));
+    showToast(data.message || `已开始测速 ${nodes.length.toLocaleString('zh-CN')} 条节点`);
+    await loadStatus();
+  } catch (error) {
+    showToast(`测速失败：${error.message}`, true);
+  }
+}
+
+function downloadBlob(blob, filename) {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 30_000);
+}
+
+async function exportNodes(format, copy = false) {
+  const selected = $('#exportRange').value === 'selected';
+  const nodes = selected ? selectedNodes() : state.filtered;
+  if (!nodes.length) return showToast('当前没有可导出的节点', true);
+  const button = $('#exportButton');
+  button.disabled = true;
+  try {
+    const response = await request('/api/export', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ format, ids: nodes.map(node => node.id), scope: state.scope })
+    });
+    if (copy) {
+      await navigator.clipboard.writeText(await response.text());
+    } else {
+      const blob = await response.blob();
+      const extension = format === 'clash' ? 'yaml' : 'txt';
+      downloadBlob(blob, `vpn-nodes-${format}-${new Date().toISOString().slice(0, 10)}.${extension}`);
+    }
+    const omitted = Number(response.headers.get('X-Export-Omitted') || 0);
+    const verb = copy ? '已复制' : '已导出';
+    showToast(omitted ? `${verb} ${nodes.length - omitted} 条，${omitted} 条格式不兼容` : `${verb} ${nodes.length.toLocaleString('zh-CN')} 条节点`);
+  } catch (error) {
+    showToast(`${copy ? '复制' : '导出'}失败：${error.message}`, true);
+  } finally {
+    button.disabled = false;
+  }
+}
+
+function updateSort() {
+  if (!table) return;
+  table.updateSortState({ field: state.sortField, order: state.sortOrder }, true);
+}
+
+function closeExportMenu() {
+  $('#exportMenu').hidden = true;
+  $('#exportButton').setAttribute('aria-expanded', 'false');
+}
+
+document.querySelectorAll('[data-scope]').forEach(button => button.addEventListener('click', () => {
+  if (state.scope === button.dataset.scope) return;
+  state.scope = button.dataset.scope;
+  document.querySelectorAll('[data-scope]').forEach(item => {
+    const active = item === button;
+    item.classList.toggle('active', active);
+    item.setAttribute('aria-pressed', String(active));
+  });
+  state.loading = true;
+  $('#tableEmpty').hidden = false;
+  $('#emptyTitle').textContent = '正在读取节点';
+  $('#emptyDescription').textContent = '请稍候。';
+  loadNodes();
+}));
+document.querySelectorAll('[data-mode]').forEach(button => button.addEventListener('click', () => {
+  state.mode = button.dataset.mode;
+  document.querySelectorAll('[data-mode]').forEach(item => {
+    const active = item === button;
+    item.classList.toggle('active', active);
+    item.setAttribute('aria-pressed', String(active));
+  });
+}));
+
+$('#searchInput').addEventListener('input', event => {
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(() => {
+    state.query = event.target.value;
+    applyFilters();
+  }, 160);
+});
+$('#protocolFilter').addEventListener('change', event => { state.protocol = event.target.value; applyFilters(); });
+$('#countryFilter').addEventListener('change', event => { state.country = event.target.value; applyFilters(); });
+$('#resultFilter').addEventListener('change', event => { state.result = event.target.value; applyFilters(); });
+$('#sortField').addEventListener('change', event => { state.sortField = event.target.value; updateSort(); });
+$('#sortOrder').addEventListener('change', event => { state.sortOrder = event.target.value; updateSort(); });
+
+$('#selectAll').addEventListener('change', event => {
+  for (const node of state.filtered) {
+    node.selected = event.target.checked;
+    if (event.target.checked) state.selectedIds.add(node.id);
+    else state.selectedIds.delete(node.id);
+  }
+  table.setRecords(state.filtered, { sortState: { field: state.sortField, order: state.sortOrder } });
+  renderSelection();
+});
+$('#clearSelection').addEventListener('click', () => {
+  state.selectedIds.clear();
+  for (const node of state.nodes) node.selected = false;
+  table.setRecords(state.filtered, { sortState: { field: state.sortField, order: state.sortOrder } });
+  renderSelection();
+});
+$('#copySelected').addEventListener('click', () => copyLinks(selectedNodes()));
+$('#copyFiltered').addEventListener('click', () => copyLinks(state.filtered));
+$('#testSelected').addEventListener('click', () => runTest(selectedNodes()));
+$('#testFiltered').addEventListener('click', () => runTest(state.filtered));
+
+$('#refreshButton').addEventListener('click', async () => {
+  state.refreshing = true;
+  renderStatus();
+  try {
+    await request('/api/refresh', { method: 'POST' });
+    await loadStatus();
+    if (!state.refreshing) await loadNodes();
+    showToast(state.refreshing ? '已开始刷新订阅' : '订阅已刷新');
+  } catch (error) {
+    state.refreshing = false;
+    showToast(`刷新失败：${error.message}`, true);
+    renderStatus();
+  }
+});
+
+$('#networkInterface').addEventListener('change', async event => {
+  const select = event.target;
+  select.disabled = true;
+  try {
+    const response = await request('/api/network', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ interfaceName: select.value || null })
+    });
+    state.network = await response.json();
+    renderNetwork();
+    showToast('测速出口已更新');
+  } catch (error) {
+    showToast(`切换测速出口失败：${error.message}`, true);
+    await loadNetwork();
+  } finally {
+    select.disabled = false;
+  }
+});
+
+$('#exportButton').addEventListener('click', () => {
+  const menu = $('#exportMenu');
+  menu.hidden = !menu.hidden;
+  $('#exportButton').setAttribute('aria-expanded', String(!menu.hidden));
+});
+$('#exportMenu').addEventListener('click', event => {
+  const button = event.target.closest('[data-export], [data-copy-export]');
+  if (!button) return;
+  closeExportMenu();
+  exportNodes(button.dataset.export || button.dataset.copyExport, Boolean(button.dataset.copyExport));
+});
+document.addEventListener('click', event => {
+  if (!$('#exportWrap').contains(event.target)) closeExportMenu();
+});
+document.addEventListener('keydown', event => {
+  if (event.key === 'Escape') closeExportMenu();
+});
+
+makeTable();
+applyFilters();
+Promise.all([loadNodes(), loadStatus(), loadNetwork()]);
+setInterval(async () => {
+  if (pollBusy || document.visibilityState === 'hidden') return;
+  pollBusy = true;
+  try {
+    const wasTesting = state.testing;
+    const wasRefreshing = state.refreshing;
+    await loadStatus();
+    if (wasTesting || state.testing || wasRefreshing && !state.refreshing || (state.scope === 'all' && state.legacyLoading)) await loadNodes();
+    if (wasRefreshing && !state.refreshing) showToast('订阅已刷新');
+  } finally {
+    pollBusy = false;
+  }
+}, 3000);
