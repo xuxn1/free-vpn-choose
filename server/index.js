@@ -11,7 +11,7 @@ async function startServer(options = {}) {
   const host = options.host ?? config.host;
   const port = options.port ?? config.port;
   const app = express();
-  const store = new SourceStore();
+  const store = new SourceStore({ customCacheFile: options.customCacheFile });
   let probe;
 
   app.use(compression());
@@ -26,6 +26,11 @@ async function startServer(options = {}) {
       testMode: probe.mode,
       progress: probe.progress,
       refreshing: store.refreshing,
+      customRefreshing: store.customRefreshing,
+      customSourceError: store.customSourceError,
+      customLastRefresh: store.customLastRefresh,
+      customNodeCount: store.customNodes.length,
+      customSourceCount: store.customSources.size,
       legacyLoading: store.legacyLoading,
       legacyLoaded: store.legacyLoaded,
       lastRefresh: store.lastRefresh,
@@ -38,11 +43,11 @@ async function startServer(options = {}) {
   });
 
   app.get('/api/nodes', (req, res) => {
-    const scope = req.query.scope === 'all' ? 'all' : 'active';
+    const scope = ['all', 'custom'].includes(req.query.scope) ? req.query.scope : 'active';
     res.json({
       nodes: store.nodes(scope),
-      updatedAt: store.lastRefresh,
-      sourceCount: scope === 'all' ? store.sourceCount : store.activeSources.size,
+      updatedAt: scope === 'custom' ? store.customLastRefresh : store.lastRefresh,
+      sourceCount: scope === 'custom' ? store.customSources.size : scope === 'all' ? store.sourceCount : store.activeSources.size,
       legacyLoading: store.legacyLoading,
       legacyLoaded: store.legacyLoaded,
       version: store.version,
@@ -50,13 +55,44 @@ async function startServer(options = {}) {
   });
 
   app.post('/api/refresh', (req, res) => {
+    if (req.body?.scope === 'custom') {
+      if (probe.testing) return res.status(409).json({ error: '请等待测速结束后刷新订阅' });
+      if (store.customRefreshing) return res.status(409).json({ error: '正在刷新自定义订阅' });
+      void store.refreshCustom();
+      return res.status(202).json({ message: '已开始刷新自定义订阅' });
+    }
     if (store.refreshing) return res.status(409).json({ error: '正在刷新订阅' });
     void store.refresh(store.legacyLoaded);
     res.status(202).json({ message: '已开始刷新订阅' });
   });
 
+  app.get('/api/subscriptions', (req, res) => {
+    res.json({ subscriptions: store.subscriptions() });
+  });
+
+  app.post('/api/subscriptions', async (req, res) => {
+    try {
+      if (probe.testing) return res.status(409).json({ error: '请等待测速结束后导入订阅' });
+      const result = await store.addSubscription(req.body?.input, req.body?.name);
+      res.status(201).json(result);
+    } catch (error) {
+      res.status(error.status || 400).json({ error: error.message });
+    }
+  });
+
+  app.delete('/api/subscriptions/:id', async (req, res) => {
+    try {
+      if (probe.testing) return res.status(409).json({ error: '请等待测速结束后移除订阅' });
+      await store.removeSubscription(req.params.id);
+      res.json({ message: '已移除订阅' });
+    } catch (error) {
+      res.status(error.status || 400).json({ error: error.message });
+    }
+  });
+
   app.post('/api/test', (req, res) => {
-    const scope = req.body?.scope === 'all' ? 'all' : 'active';
+    const scope = ['all', 'custom'].includes(req.body?.scope) ? req.body.scope : 'active';
+    if (scope === 'custom' && store.customRefreshing) return res.status(409).json({ error: '正在更新自定义订阅，请稍后测速' });
     const requested = Array.isArray(req.body?.ids) ? new Set(req.body.ids) : null;
     const nodes = store.nodes(scope).filter(node => !requested || requested.has(node.id));
     try {
@@ -89,17 +125,19 @@ async function startServer(options = {}) {
 
   app.post('/api/export', (req, res) => {
     const format = req.body?.format || 'links';
-    const scope = req.body?.scope === 'all' ? 'all' : 'active';
+    const scope = ['all', 'custom'].includes(req.body?.scope) ? req.body.scope : 'active';
     const requested = Array.isArray(req.body?.ids) ? new Set(req.body.ids) : null;
     const nodes = store.nodes(scope).filter(node => !requested || requested.has(node.id));
     let content;
     let filename;
-    if (format === 'links') {
-      content = `${nodes.map(node => node.link).join('\n')}\n`;
-      filename = 'v2rayn-links.txt';
-    } else if (format === 'base64') {
-      content = Buffer.from(`${nodes.map(node => node.link).join('\n')}\n`, 'utf8').toString('base64');
-      filename = 'v2rayn-subscription.txt';
+    if (format === 'links' || format === 'base64') {
+      const links = nodes.map(node => node.link).filter(Boolean);
+      if (!links.length) return res.status(400).json({ error: '所选节点没有可导出的链接，请选择 Clash YAML 格式' });
+      content = `${links.join('\n')}\n`;
+      if (format === 'base64') content = Buffer.from(content, 'utf8').toString('base64');
+      filename = format === 'links' ? 'v2rayn-links.txt' : 'v2rayn-subscription.txt';
+      res.set('X-Export-Included', String(links.length));
+      res.set('X-Export-Omitted', String(nodes.length - links.length));
     } else if (format === 'clash') {
       const result = exportClash(nodes);
       content = result.content;
@@ -129,6 +167,7 @@ async function startServer(options = {}) {
     });
   });
 
+  await store.initializeCustom();
   await initializeNetwork();
   const server = await new Promise((resolve, reject) => {
     const listener = app.listen(port, host, () => resolve(listener));
@@ -144,7 +183,10 @@ async function startServer(options = {}) {
   const apiHost = host === '0.0.0.0' ? '127.0.0.1' : host === '::' ? '::1' : host;
   const url = `http://${apiHost.includes(':') ? `[${apiHost}]` : apiHost}:${server.address().port}`;
   void store.initialize();
-  const refreshTimer = setInterval(() => void store.refresh(), 5 * 60 * 1000);
+  const refreshTimer = setInterval(() => {
+    void store.refresh();
+    if (store.customSources.size && !probe.testing) void store.refreshCustom();
+  }, 5 * 60 * 1000);
   refreshTimer.unref();
   let closing;
   return {

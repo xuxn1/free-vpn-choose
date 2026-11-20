@@ -63,11 +63,17 @@ const state = {
   loading: true,
   refreshing: false,
   testing: false,
-  legacyLoading: false
+  legacyLoading: false,
+  subscriptions: [],
+  subscriptionsLoading: false,
+  subscriptionError: '',
+  importing: false,
+  removingSubscription: null
 };
 
 let table;
 let requestId = 0;
+let subscriptionsRequestId = 0;
 let pollBusy = false;
 let searchTimer;
 let toastTimer;
@@ -106,6 +112,7 @@ document.querySelector('#app').innerHTML = `
         <div class="segmented" role="group" aria-label="订阅范围">
           <button class="segment active" type="button" data-scope="active" aria-pressed="true">当前订阅</button>
           <button class="segment" type="button" data-scope="all" aria-pressed="false">包含历史文件</button>
+          <button class="segment" type="button" data-scope="custom" aria-pressed="false">自定义订阅</button>
         </div>
         <label class="search-field">
           <i data-lucide="search" aria-hidden="true"></i>
@@ -113,6 +120,20 @@ document.querySelector('#app').innerHTML = `
         </label>
         <button class="button button-subtle" id="refreshButton" type="button" title="重新读取订阅文件"><i data-lucide="refresh-cw"></i><span>刷新订阅</span></button>
       </div>
+
+      <section class="subscription-panel" id="subscriptionPanel" aria-label="自定义订阅管理" hidden>
+        <div class="subscription-heading"><h2>添加自己的订阅</h2><p>导入后，在下方测试节点访问 Google、Telegram、Cloudflare 的延迟。</p></div>
+        <form id="subscriptionForm" class="subscription-form">
+          <label class="subscription-field subscription-content"><span>订阅地址或内容</span><textarea id="subscriptionInput" rows="3" required spellcheck="false" autocomplete="off" placeholder="粘贴 https:// 订阅地址，或节点链接、Base64、Clash YAML 内容" aria-describedby="subscriptionHelp subscriptionError"></textarea></label>
+          <div class="subscription-form-side">
+            <label class="subscription-field"><span>订阅名称 <small>选填</small></span><input id="subscriptionName" type="text" maxlength="100" autocomplete="off" placeholder="例如：我的订阅" /></label>
+            <button class="button button-primary" id="importSubscription" type="submit">导入订阅</button>
+          </div>
+        </form>
+        <p class="subscription-help" id="subscriptionHelp">支持多个订阅，导入后自动保存。刷新订阅可重新获取地址中的节点；粘贴的内容会保留。</p>
+        <p class="subscription-error" id="subscriptionError" role="alert" hidden></p>
+        <div class="subscription-list" id="subscriptionList" aria-label="已保存的订阅" aria-live="polite"></div>
+      </section>
 
       <div class="controls-secondary">
         <div class="filter-group">
@@ -183,7 +204,7 @@ document.querySelector('#app').innerHTML = `
           <span id="emptyDescription">请调整筛选条件。</span>
         </div>
       </div>
-      <div class="table-footer"><span id="footerSummary">--</span><span>节点链接可直接粘贴至 v2rayN</span></div>
+      <div class="table-footer"><span id="footerSummary">--</span><span id="footerHint">节点链接可直接粘贴至 v2rayN</span></div>
     </section>
   </main>
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
@@ -263,7 +284,7 @@ function normalizeNode(node) {
     googleDisplay: formatLatency(node.tests?.google),
     telegramDisplay: formatLatency(node.tests?.telegram),
     cloudflareDisplay: formatLatency(node.tests?.cloudflare),
-    copyAction: '复制',
+    copyAction: node.link ? '复制' : 'YAML',
     selected: state.selectedIds.has(String(node.id))
   };
 }
@@ -356,7 +377,7 @@ function makeTable() {
   table.on(VTable.TABLE_EVENT_TYPE.CLICK_CELL, event => {
     if (event.row < 1 || event.col !== columns.length - 1) return;
     const node = table.getCellOriginRecord(event.col, event.row);
-    if (node?.link) copyLinks([node]);
+    if (node) copyLinks([node]);
   });
 
   table.on(VTable.TABLE_EVENT_TYPE.SORT_CLICK, event => {
@@ -402,11 +423,11 @@ function applyFilters() {
   const empty = state.filtered.length === 0;
   $('#tableEmpty').hidden = !empty;
   $('#emptyTitle').textContent = state.loading ? '正在读取节点' : state.nodes.length === 0 ? '暂无节点' : '没有匹配的节点';
-  $('#emptyDescription').textContent = state.loading ? '请稍候。' : state.nodes.length === 0 ? '点击刷新订阅读取数据。' : '请调整搜索词或筛选条件。';
+  $('#emptyDescription').textContent = state.loading ? '请稍候。' : state.nodes.length === 0 ? state.scope === 'custom' ? '在上方添加订阅地址或粘贴订阅内容。' : '点击刷新订阅读取数据。' : '请调整搜索词或筛选条件。';
   $('#tableCount').textContent = `${state.filtered.length.toLocaleString('zh-CN')} 条${state.filtered.length !== state.nodes.length ? ` / 共 ${state.nodes.length.toLocaleString('zh-CN')} 条` : ''}`;
   $('#footerSummary').textContent = `${state.filtered.length.toLocaleString('zh-CN')} 条当前结果 · ${state.selectedIds.size.toLocaleString('zh-CN')} 条已选`;
-  $('#copyFiltered').disabled = empty;
-  $('#testFiltered').disabled = empty || state.testing;
+  $('#copyFiltered').disabled = !state.filtered.some(node => node.link);
+  $('#testFiltered').disabled = empty || state.testing || state.refreshing || state.importing || Boolean(state.removingSubscription) || state.status?.probeAvailable === false;
   $('#exportButton').disabled = empty;
   renderSelection();
 }
@@ -420,8 +441,8 @@ function renderSelection() {
   selectAll.disabled = state.filtered.length === 0;
   $('#selectionCount').textContent = `已选 ${count.toLocaleString('zh-CN')} 条`;
   $('#clearSelection').disabled = count === 0;
-  $('#copySelected').disabled = count === 0;
-  $('#testSelected').disabled = count === 0 || state.testing || state.refreshing || state.status?.probeAvailable === false;
+  $('#copySelected').disabled = !selectedNodes().some(node => node.link);
+  $('#testSelected').disabled = count === 0 || state.testing || state.refreshing || state.importing || Boolean(state.removingSubscription) || state.status?.probeAvailable === false;
   $('#exportRange').querySelector('[value="selected"]').disabled = count === 0;
   if (!count && $('#exportRange').value === 'selected') $('#exportRange').value = 'filtered';
   $('#footerSummary').textContent = `${state.filtered.length.toLocaleString('zh-CN')} 条当前结果 · ${count.toLocaleString('zh-CN')} 条已选`;
@@ -433,17 +454,20 @@ function renderMetrics() {
   $('#metricRegions').textContent = new Set(state.nodes.map(node => node.country).filter(Boolean)).size.toLocaleString('zh-CN');
   $('#metricSources').textContent = Number(state.sourceCount || 0).toLocaleString('zh-CN');
   $('#lastUpdated').textContent = `数据更新 ${formatTime(state.updatedAt)}`;
+  $('#footerHint').textContent = state.nodes.some(node => !node.link) ? 'Clash 节点请使用 Clash YAML 导出' : '节点链接可直接粘贴至 v2rayN';
 }
 
 function renderStatus() {
   const status = state.status;
   state.testing = Boolean(status?.testing);
   if (typeof status?.legacyLoading === 'boolean') state.legacyLoading = status.legacyLoading;
-  const busy = state.refreshing || state.testing;
+  const sourceError = state.scope === 'custom' ? status?.customSourceError : status?.sourceError;
+  const mutating = state.importing || Boolean(state.removingSubscription);
+  const busy = state.refreshing || state.testing || mutating;
   $('#syncStatus').classList.toggle('is-busy', busy);
-  $('#syncStatus').classList.toggle('is-error', Boolean(status?.sourceError));
-  $('#syncText').textContent = state.refreshing ? '正在刷新订阅' : state.testing ? '正在测速' : status?.sourceError ? '部分订阅失败' : '数据已连接';
-  $('#refreshButton').disabled = state.refreshing;
+  $('#syncStatus').classList.toggle('is-error', Boolean(sourceError));
+  $('#syncText').textContent = state.importing ? '正在导入订阅' : state.refreshing ? '正在刷新订阅' : state.testing ? '正在测速' : sourceError ? '部分订阅失败' : '数据已连接';
+  $('#refreshButton').disabled = busy || state.scope === 'custom' && !state.subscriptions.some(item => item.url);
   $('#refreshButton').classList.toggle('is-spinning', state.refreshing);
   $('#testFiltered').disabled = state.filtered.length === 0 || busy || status?.probeAvailable === false;
   $('#testSelected').disabled = state.selectedIds.size === 0 || busy || status?.probeAvailable === false;
@@ -454,13 +478,88 @@ function renderStatus() {
   }
   if (state.scope === 'all' && state.legacyLoading) notices.push('<div class="notice notice-info">正在读取历史文件，节点列表会继续更新。</div>');
   if (status?.probeAvailable === false) notices.push(`<div class="notice notice-warning" id="probeNotice"></div>`);
-  if (status?.sourceError) notices.push(`<div class="notice notice-warning" id="sourceNotice"></div>`);
+  if (sourceError) notices.push(`<div class="notice notice-warning" id="sourceNotice"></div>`);
   if (state.network?.warning) notices.push(`<div class="notice notice-warning" id="networkNotice"></div>`);
   $('#noticeArea').innerHTML = notices.join('');
   if ($('#probeNotice')) $('#probeNotice').textContent = status.probeMessage || '测速服务当前不可用。';
-  if ($('#sourceNotice')) $('#sourceNotice').textContent = typeof status.sourceError === 'string' ? status.sourceError : '部分订阅读取失败，请稍后刷新。';
+  if ($('#sourceNotice')) $('#sourceNotice').textContent = typeof sourceError === 'string' ? sourceError : '部分订阅读取失败，请稍后刷新。';
   if ($('#networkNotice')) $('#networkNotice').textContent = state.network.warning;
   renderSelection();
+  $('#testSelected').disabled ||= busy;
+  renderSubscriptionControls();
+}
+
+function renderSubscriptionControls() {
+  const busy = state.importing || Boolean(state.removingSubscription) || state.testing || Boolean(state.status?.customRefreshing);
+  $('#subscriptionInput').disabled = busy;
+  $('#subscriptionName').disabled = busy;
+  $('#importSubscription').disabled = busy;
+  $('#importSubscription').textContent = state.importing ? '正在导入…' : '导入订阅';
+  $('#subscriptionForm').setAttribute('aria-busy', String(state.importing));
+  $('#subscriptionError').hidden = !state.subscriptionError;
+  $('#subscriptionError').textContent = state.subscriptionError;
+  document.querySelectorAll('[data-remove-subscription]').forEach(button => {
+    button.disabled = busy;
+    button.textContent = state.removingSubscription === button.dataset.removeSubscription ? '移除中…' : '移除';
+  });
+}
+
+function renderSubscriptions() {
+  const list = $('#subscriptionList');
+  list.replaceChildren();
+  if (!state.subscriptions.length) {
+    const empty = document.createElement('p');
+    empty.className = 'subscription-list-empty';
+    empty.textContent = state.subscriptionsLoading ? '正在读取已保存的订阅…' : '还没有自定义订阅';
+    list.append(empty);
+  }
+  for (const subscription of state.subscriptions) {
+    const item = document.createElement('div');
+    item.className = 'subscription-item';
+    const description = document.createElement('div');
+    description.className = 'subscription-description';
+    const name = document.createElement('strong');
+    name.textContent = subscription.name || '未命名订阅';
+    const detail = document.createElement('span');
+    detail.textContent = `${Number(subscription.nodeCount || 0).toLocaleString('zh-CN')} 个节点 · ${subscription.url ? '订阅地址' : '粘贴内容'} · 更新 ${formatTime(subscription.lastRefresh)}`;
+    description.append(name, detail);
+    if (subscription.error) {
+      const error = document.createElement('span');
+      error.className = 'subscription-item-error';
+      error.textContent = `刷新失败，保留上次节点：${subscription.error}`;
+      description.append(error);
+    }
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.className = 'button button-quiet';
+    remove.dataset.removeSubscription = subscription.id;
+    remove.setAttribute('aria-label', `移除订阅 ${subscription.name || '未命名订阅'}`);
+    remove.textContent = '移除';
+    item.append(description, remove);
+    list.append(item);
+  }
+  renderSubscriptionControls();
+}
+
+async function loadSubscriptions() {
+  const currentId = ++subscriptionsRequestId;
+  state.subscriptionsLoading = true;
+  renderSubscriptions();
+  try {
+    const response = await request('/api/subscriptions');
+    const data = await response.json();
+    if (currentId !== subscriptionsRequestId) return;
+    state.subscriptions = Array.isArray(data.subscriptions) ? data.subscriptions : [];
+  } catch (error) {
+    if (currentId !== subscriptionsRequestId) return;
+    state.subscriptionError = `读取订阅失败：${error.message}`;
+  } finally {
+    if (currentId === subscriptionsRequestId) {
+      state.subscriptionsLoading = false;
+      renderSubscriptions();
+      renderStatus();
+    }
+  }
 }
 
 function renderNetwork() {
@@ -507,7 +606,7 @@ async function loadStatus() {
   try {
     const response = await request('/api/status');
     state.status = await response.json();
-    state.refreshing = Boolean(state.status.refreshing);
+    state.refreshing = Boolean(state.scope === 'custom' ? state.status.customRefreshing : state.status.refreshing);
     renderStatus();
   } catch {
     $('#syncStatus').classList.add('is-error');
@@ -527,10 +626,10 @@ async function loadNetwork() {
 
 async function copyLinks(nodes) {
   const links = nodes.map(node => node.link).filter(Boolean);
-  if (links.length === 0) return showToast('没有可复制的节点链接', true);
+  if (links.length === 0) return showToast('这些节点请使用 Clash YAML 导出', true);
   try {
     await navigator.clipboard.writeText(links.join('\n'));
-    showToast(`已复制 ${links.length.toLocaleString('zh-CN')} 条节点链接`);
+    showToast(`已复制 ${links.length.toLocaleString('zh-CN')} 条节点链接${links.length < nodes.length ? `，其余 ${nodes.length - links.length} 条请使用 Clash YAML 导出` : ''}`);
   } catch {
     showToast('复制失败，请检查浏览器剪贴板权限', true);
   }
@@ -588,11 +687,11 @@ async function exportNodes(format, copy = false) {
     }
     const omitted = Number(response.headers.get('X-Export-Omitted') || 0);
     const verb = copy ? '已复制' : '已导出';
-    showToast(omitted ? `${verb} ${nodes.length - omitted} 条，${omitted} 条格式不兼容` : `${verb} ${nodes.length.toLocaleString('zh-CN')} 条节点`);
+    showToast(omitted ? `${verb} ${nodes.length - omitted} 条，${omitted} 条${format === 'clash' ? '格式不兼容' : '请使用 Clash YAML 导出'}` : `${verb} ${nodes.length.toLocaleString('zh-CN')} 条节点`);
   } catch (error) {
     showToast(`${copy ? '复制' : '导出'}失败：${error.message}`, true);
   } finally {
-    button.disabled = false;
+    button.disabled = state.filtered.length === 0;
   }
 }
 
@@ -608,17 +707,33 @@ function closeExportMenu() {
 
 document.querySelectorAll('[data-scope]').forEach(button => button.addEventListener('click', () => {
   if (state.scope === button.dataset.scope) return;
+  clearTimeout(searchTimer);
   state.scope = button.dataset.scope;
+  state.refreshing = Boolean(state.scope === 'custom' ? state.status?.customRefreshing : state.status?.refreshing);
+  state.selectedIds.clear();
+  state.nodes = [];
+  state.query = '';
+  state.protocol = 'all';
+  state.country = 'all';
+  state.result = 'all';
+  state.updatedAt = null;
+  state.sourceCount = 0;
+  $('#searchInput').value = '';
+  $('#resultFilter').value = 'all';
+  $('#subscriptionPanel').hidden = state.scope !== 'custom';
+  closeExportMenu();
   document.querySelectorAll('[data-scope]').forEach(item => {
     const active = item === button;
     item.classList.toggle('active', active);
     item.setAttribute('aria-pressed', String(active));
   });
   state.loading = true;
-  $('#tableEmpty').hidden = false;
-  $('#emptyTitle').textContent = '正在读取节点';
-  $('#emptyDescription').textContent = '请稍候。';
+  renderFilterOptions();
+  applyFilters();
+  renderMetrics();
+  renderStatus();
   loadNodes();
+  if (state.scope === 'custom') loadSubscriptions();
 }));
 document.querySelectorAll('[data-mode]').forEach(button => button.addEventListener('click', () => {
   state.mode = button.dataset.mode;
@@ -662,16 +777,79 @@ $('#copyFiltered').addEventListener('click', () => copyLinks(state.filtered));
 $('#testSelected').addEventListener('click', () => runTest(selectedNodes()));
 $('#testFiltered').addEventListener('click', () => runTest(state.filtered));
 
+$('#subscriptionForm').addEventListener('submit', async event => {
+  event.preventDefault();
+  if (state.importing || state.removingSubscription || state.testing || state.status?.customRefreshing) return;
+  const input = $('#subscriptionInput').value.trim();
+  if (!input) {
+    state.subscriptionError = '请输入订阅地址或订阅内容';
+    renderSubscriptionControls();
+    $('#subscriptionInput').focus();
+    return;
+  }
+  state.subscriptionError = '';
+  state.importing = true;
+  renderStatus();
+  try {
+    const response = await request('/api/subscriptions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: $('#subscriptionName').value.trim(), input })
+    });
+    const data = await response.json();
+    $('#subscriptionInput').value = '';
+    $('#subscriptionName').value = '';
+    await loadSubscriptions();
+    if (state.scope === 'custom') await loadNodes();
+    await loadStatus();
+    showToast(`已导入 ${Number(data.subscription?.nodeCount || 0).toLocaleString('zh-CN')} 个节点，可在下方开始测速`);
+  } catch (error) {
+    state.subscriptionError = `导入失败：${error.message}`;
+  } finally {
+    state.importing = false;
+    renderStatus();
+  }
+});
+
+$('#subscriptionList').addEventListener('click', async event => {
+  const button = event.target.closest('[data-remove-subscription]');
+  if (!button || button.disabled) return;
+  const id = button.dataset.removeSubscription;
+  state.removingSubscription = id;
+  state.subscriptionError = '';
+  renderStatus();
+  try {
+    await request(`/api/subscriptions/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    await loadSubscriptions();
+    if (state.scope === 'custom') await loadNodes();
+    await loadStatus();
+    showToast('已移除订阅');
+  } catch (error) {
+    state.subscriptionError = `移除失败：${error.message}`;
+  } finally {
+    state.removingSubscription = null;
+    renderStatus();
+  }
+});
+
 $('#refreshButton').addEventListener('click', async () => {
+  const scope = state.scope;
   state.refreshing = true;
   renderStatus();
   try {
-    await request('/api/refresh', { method: 'POST' });
+    await request('/api/refresh', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ scope })
+    });
     await loadStatus();
-    if (!state.refreshing) await loadNodes();
-    showToast(state.refreshing ? '已开始刷新订阅' : '订阅已刷新');
+    if (scope === state.scope && !state.refreshing) {
+      await loadNodes();
+      if (scope === 'custom') await loadSubscriptions();
+    }
+    showToast('已开始刷新订阅');
   } catch (error) {
-    state.refreshing = false;
+    if (scope === state.scope) state.refreshing = false;
     showToast(`刷新失败：${error.message}`, true);
     renderStatus();
   }
@@ -722,11 +900,17 @@ setInterval(async () => {
   if (pollBusy || document.visibilityState === 'hidden') return;
   pollBusy = true;
   try {
+    const scope = state.scope;
     const wasTesting = state.testing;
     const wasRefreshing = state.refreshing;
+    const previousVersion = state.status?.version;
     await loadStatus();
-    if (wasTesting || state.testing || wasRefreshing && !state.refreshing || (state.scope === 'all' && state.legacyLoading)) await loadNodes();
-    if (wasRefreshing && !state.refreshing) showToast('订阅已刷新');
+    if (scope !== state.scope) return;
+    if (wasTesting || state.testing || wasRefreshing && !state.refreshing || (state.scope === 'all' && state.legacyLoading) || previousVersion !== state.status?.version) await loadNodes();
+    if (wasRefreshing && !state.refreshing) {
+      if (scope === 'custom') await loadSubscriptions();
+      showToast('订阅已刷新');
+    }
   } finally {
     pollBusy = false;
   }

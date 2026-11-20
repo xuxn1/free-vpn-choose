@@ -2,9 +2,11 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const dns = require('node:dns').promises;
 const net = require('node:net');
+const crypto = require('node:crypto');
 const geoip = require('geoip-lite');
 const { cacheDir } = require('../config');
 const { parseLink } = require('./links');
+const { parseSubscription, MAX_SUBSCRIPTION_BYTES } = require('./subscriptions');
 
 const SOURCE_BASE = process.env.SOURCE_BASE_URL || 'https://raw.githubusercontent.com/Hidashimora/free-vpn-anti-rkn/main/configs/';
 const PAGES_BASE = 'https://hidashimora.github.io/free-vpn-anti-rkn/configs/';
@@ -29,7 +31,21 @@ async function fetchText(url, timeoutMs = 15000, signal) {
     headers: { 'user-agent': 'free-vpn-choose/1.0' },
   });
   if (!response.ok) throw new Error(`${response.status} ${response.statusText}`);
-  return response.text();
+  if (Number(response.headers.get('content-length')) > MAX_SUBSCRIPTION_BYTES) {
+    await response.body?.cancel();
+    throw new Error('订阅内容超过 10 MB');
+  }
+  if (!response.body) return '';
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of response.body) {
+    size += chunk.length;
+    if (size > MAX_SUBSCRIPTION_BYTES) {
+      throw new Error('订阅内容超过 10 MB');
+    }
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks).toString('utf8');
 }
 
 async function mapLimited(items, limit, callback) {
@@ -48,7 +64,7 @@ function extractLinks(text) {
 }
 
 class SourceStore {
-  constructor() {
+  constructor(options = {}) {
     this.activeSources = new Map();
     this.legacySources = new Map();
     this.activeNodes = [];
@@ -64,6 +80,151 @@ class SourceStore {
     this.dnsCache = new Map();
     this.enrichmentGeneration = 0;
     this.controller = new AbortController();
+    this.customSources = new Map();
+    this.customNodes = [];
+    this.customRefreshing = false;
+    this.customLastRefresh = null;
+    this.customSourceError = null;
+    this.customCacheFile = options.customCacheFile || path.join(path.dirname(CACHE_FILE), 'subscriptions.json');
+  }
+
+  async initializeCustom() {
+    try {
+      const cache = JSON.parse(await fs.readFile(this.customCacheFile, 'utf8'));
+      const entries = Array.isArray(cache.subscriptions) ? cache.subscriptions : [];
+      for (const entry of entries) {
+        if (typeof entry.id !== 'string' || typeof entry.name !== 'string' || !Array.isArray(entry.nodes)) continue;
+        this.customSources.set(entry.id, entry);
+      }
+      this.customLastRefresh = cache.lastRefresh || null;
+      this.updateCustomError();
+      this.rebuild();
+    } catch (error) {
+      if (error.code !== 'ENOENT') this.customSourceError = '保存的自定义订阅读取失败，请重新导入';
+    }
+  }
+
+  subscriptions() {
+    return [...this.customSources.values()].map(({ id, name, url, nodes, lastRefresh, error }) => ({
+      id, name, url: url || null, nodeCount: nodes.length, lastRefresh, error: error || null,
+    }));
+  }
+
+  updateCustomError() {
+    const failed = [...this.customSources.values()].filter(entry => entry.error);
+    this.customSourceError = failed.length ? `${failed.length} 个自定义订阅读取失败，保留上次的节点；请检查订阅后重试。` : null;
+  }
+
+  async saveCustom(sources = this.customSources, lastRefresh = this.customLastRefresh) {
+    await fs.mkdir(path.dirname(this.customCacheFile), { recursive: true });
+    const tmp = `${this.customCacheFile}.${process.pid}.tmp`;
+    await fs.writeFile(tmp, JSON.stringify({ subscriptions: [...sources.values()], lastRefresh }), { mode: 0o600 });
+    await fs.rename(tmp, this.customCacheFile);
+  }
+
+  ensureCustomAvailable() {
+    if (this.controller.signal.aborted) throw new Error('订阅服务已关闭');
+    if (this.customRefreshing) {
+      const error = new Error('正在更新自定义订阅，请稍后重试');
+      error.status = 409;
+      throw error;
+    }
+  }
+
+  async addSubscription(input, suppliedName) {
+    this.ensureCustomAvailable();
+    if (typeof input !== 'string' || !input.trim()) throw new Error('请输入订阅地址或订阅内容');
+    if (suppliedName !== undefined && typeof suppliedName !== 'string') throw new Error('订阅名称格式不正确');
+    const name = suppliedName?.trim();
+    if (name && name.length > 100) throw new Error('订阅名称不能超过 100 个字符');
+    if (Buffer.byteLength(input, 'utf8') > MAX_SUBSCRIPTION_BYTES) throw new Error('订阅内容超过 10 MB');
+    const value = input.trim();
+    let url = null;
+    if (/^https?:\/\//i.test(value) && !/[\r\n]/.test(value)) {
+      try {
+        const parsed = new URL(value);
+        if (parsed.username || parsed.password) throw new Error('订阅地址不能包含用户名或密码');
+        url = parsed.href;
+      } catch {
+        throw new Error('请输入有效的 HTTP 或 HTTPS 订阅地址');
+      }
+    }
+    this.customRefreshing = true;
+    try {
+      const text = url ? await fetchText(url, 20000, this.controller.signal) : value;
+      const sourceName = name || (url ? new URL(url).hostname : `自定义订阅 ${this.customSources.size + 1}`);
+      const nodes = parseSubscription(text, sourceName);
+      if (this.controller.signal.aborted) throw new Error('订阅服务已关闭');
+      const existing = url && [...this.customSources.values()].find(entry => entry.url === url);
+      const entry = { id: existing?.id || crypto.randomUUID(), name: sourceName, url, nodes, lastRefresh: new Date().toISOString(), error: null };
+      const nextSources = new Map(this.customSources);
+      nextSources.set(entry.id, entry);
+      try {
+        await this.saveCustom(nextSources, entry.lastRefresh);
+      } catch (error) {
+        throw new Error(`订阅保存失败：${error.message}`);
+      }
+      this.customSources = nextSources;
+      this.customLastRefresh = entry.lastRefresh;
+      this.updateCustomError();
+      this.rebuild();
+      return { subscription: this.subscriptions().find(item => item.id === entry.id), total: this.customNodes.length };
+    } finally {
+      this.customRefreshing = false;
+    }
+  }
+
+  async removeSubscription(id) {
+    this.ensureCustomAvailable();
+    const entry = this.customSources.get(id);
+    if (!entry) {
+      const error = new Error('订阅不存在');
+      error.status = 404;
+      throw error;
+    }
+    this.customRefreshing = true;
+    try {
+      const nextSources = new Map(this.customSources);
+      nextSources.delete(id);
+      try { await this.saveCustom(nextSources); }
+      catch (error) {
+        throw new Error(`订阅保存失败：${error.message}`);
+      }
+      this.customSources = nextSources;
+      this.updateCustomError();
+      this.rebuild();
+    } finally {
+      this.customRefreshing = false;
+    }
+  }
+
+  async refreshCustom() {
+    if (this.customRefreshing || this.controller.signal.aborted) return;
+    this.customRefreshing = true;
+    try {
+      await mapLimited([...this.customSources.values()].filter(entry => entry.url), 3, async entry => {
+        if (this.controller.signal.aborted) return;
+        try {
+          const text = await fetchText(entry.url, 20000, this.controller.signal);
+          const nodes = parseSubscription(text, entry.name);
+          if (this.controller.signal.aborted) return;
+          entry.nodes = nodes;
+          entry.lastRefresh = new Date().toISOString();
+          entry.error = null;
+          this.customLastRefresh = entry.lastRefresh;
+        } catch (error) {
+          if (!this.controller.signal.aborted) entry.error = error.message;
+        }
+      });
+      if (this.controller.signal.aborted) return;
+      this.updateCustomError();
+      this.rebuild();
+      await this.saveCustom();
+    } catch (error) {
+      this.customSourceError = `自定义订阅保存失败：${error.message}`;
+    } finally {
+      this.customRefreshing = false;
+    }
   }
 
   close() {
@@ -200,7 +361,30 @@ class SourceStore {
     add(this.legacySources, all, true);
     this.activeNodes = [...active.values()];
     this.allNodes = [...all.values()];
-    this.nodeById = all;
+    const custom = new Map();
+    for (const entry of this.customSources.values()) {
+      for (const definition of entry.nodes) {
+        if (!definition?.id || !definition.host) continue;
+        const duplicate = custom.get(definition.id);
+        if (duplicate) {
+          if (!duplicate.sources.includes(entry.name)) duplicate.sources.push(entry.name);
+          continue;
+        }
+        const node = { ...definition, source: entry.name, sources: [entry.name] };
+        const old = all.get(node.id) || previous.get(node.id);
+        node.tests = old?.tests || { google: null, telegram: null, cloudflare: null };
+        if (old) {
+          node.ip = old.ip || node.ip;
+          node.country = old.country || node.country;
+          node.city = old.city || node.city;
+        }
+        custom.set(node.id, node);
+      }
+    }
+    this.customNodes = [...custom.values()];
+    const combined = new Map(all);
+    for (const [id, node] of custom) if (!combined.has(id)) combined.set(id, node);
+    this.nodeById = combined;
     this.sourceCount = this.activeSources.size + this.legacySources.size;
     this.version += 1;
     this.enrichmentGeneration += 1;
@@ -209,7 +393,7 @@ class SourceStore {
 
   async enrich(generation) {
     const hosts = new Map();
-    for (const node of this.allNodes) {
+    for (const node of this.nodeById.values()) {
       if (net.isIP(node.host)) {
         this.addGeo(node, node.host);
       } else if (node.ip) {
@@ -249,6 +433,7 @@ class SourceStore {
   }
 
   nodes(scope = 'active') {
+    if (scope === 'custom') return this.customNodes;
     if (scope === 'all' && !this.legacyLoaded && !this.legacyLoading) void this.loadLegacy();
     return scope === 'all' ? this.allNodes : this.activeNodes;
   }

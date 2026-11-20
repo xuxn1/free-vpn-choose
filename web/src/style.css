@@ -11,10 +11,10 @@
 
 body { margin: 0; min-width: 320px; }
 
-button, input, select { font: inherit; }
+button, input, select, textarea { font: inherit; }
 button { cursor: pointer; }
 button:disabled { cursor: not-allowed; opacity: .5; }
-button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible { outline: 2px solid #0a8978; outline-offset: 2px; }
+button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible, a:focus-visible { outline: 2px solid #0a8978; outline-offset: 2px; }
 
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
 
@@ -80,6 +80,29 @@ h1 { margin: 5px 0 0; font-size: 27px; line-height: 33px; color: #193d37; font-w
 .button-quiet:hover:not(:disabled) { background: #eaf2ee; color: #0a7467; }
 .button-chevron { width: 13px !important; height: 13px !important; margin-left: 2px; }
 .is-spinning svg { animation: rotate .8s linear infinite; }
+.subscription-panel { margin-top: 14px; padding: 16px; border: 1px solid #d8e6df; border-radius: 6px; background: #fff; }
+.subscription-panel[hidden] { display: none; }
+.subscription-heading h2 { margin: 0; font-size: 13px; color: #2c4b41; }
+.subscription-heading p { margin: 5px 0 13px; font-size: 12px; line-height: 1.6; color: #7a9186; }
+.subscription-form { display: flex; align-items: stretch; gap: 14px; }
+.subscription-field { display: flex; min-width: 0; flex-direction: column; gap: 7px; font-size: 12px; color: #536f63; }
+.subscription-field small { margin-left: 4px; font-size: 11px; color: #93a69c; }
+.subscription-content { flex: 1; }
+.subscription-field input, .subscription-field textarea { width: 100%; min-width: 0; border: 1px solid #d9e4df; border-radius: 5px; background: #fbfdfc; color: #24443e; font-size: 12px; padding: 9px 10px; }
+.subscription-field input { height: 36px; }
+.subscription-field textarea { min-height: 96px; resize: vertical; line-height: 1.6; overflow-wrap: anywhere; }
+.subscription-field input::placeholder, .subscription-field textarea::placeholder { color: #9aaba6; }
+.subscription-field input:disabled, .subscription-field textarea:disabled { opacity: .65; }
+.subscription-form-side { width: 200px; flex: none; display: flex; flex-direction: column; justify-content: space-between; gap: 10px; }
+.subscription-help { margin: 9px 0 0; color: #8b9f94; font-size: 11px; line-height: 1.7; }
+.subscription-error { margin: 10px 0 0; color: #ab6540; font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; }
+.subscription-list { display: grid; gap: 6px; margin-top: 14px; }
+.subscription-list-empty { margin: 0; padding-top: 10px; border-top: 1px solid #edf1ee; color: #93a59a; font-size: 12px; }
+.subscription-item { display: flex; align-items: center; gap: 14px; padding: 10px 0 0; border-top: 1px solid #e8efea; }
+.subscription-description { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; font-size: 11px; line-height: 1.6; color: #8a9e92; overflow-wrap: anywhere; }
+.subscription-description strong { color: #456458; font-size: 12px; font-weight: 650; }
+.subscription-description .subscription-item-error { color: #ae7048; }
+.subscription-item > button { flex: none; height: 30px; }
 .controls-secondary { gap: 25px; margin-top: 12px; flex-wrap: wrap; }
 .filter-group, .sort-group { gap: 8px; min-width: 0; }
 .filter-label { display: inline-flex; align-items: center; gap: 5px; color: #879b94; font-size: 11px; white-space: nowrap; margin-right: 2px; }
@@ -175,6 +198,12 @@ h1 { margin: 5px 0 0; font-size: 27px; line-height: 33px; color: #193d37; font-w
   .controls-primary { flex-wrap: wrap; }
   .segmented { width: 100%; }
   .segment { flex: 1; }
+  .controls-primary > .segmented .segment { padding: 0 8px; }
+  .subscription-panel { padding: 13px; }
+  .subscription-form { flex-direction: column; gap: 10px; }
+  .subscription-form-side { width: 100%; flex-direction: row; align-items: end; }
+  .subscription-form-side .subscription-field { flex: 1; }
+  .subscription-form-side .button { flex: none; }
   .search-field { flex: 1; min-width: 160px; }
   .button-subtle { padding: 0 10px; }
   .button-subtle span { display: none; }

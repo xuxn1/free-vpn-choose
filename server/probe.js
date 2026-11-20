@@ -170,9 +170,11 @@ class ProbeManager {
   }
 
   async runBatch(nodes, targets) {
-    const named = nodes.map(node => ({ node, name: `p_${node.id.slice(0, 20)}`, link: probeLink(node.link, `p_${node.id.slice(0, 20)}`) }));
+    const named = nodes.map(node => ({ node, name: `p_${node.id.slice(0, 20)}`, native: node.clashProxy,
+      link: typeof node.link === 'string' ? probeLink(node.link, `p_${node.id.slice(0, 20)}`) : null }));
     const valid = named.filter(item => item.link);
-    if (!valid.length) {
+    const native = named.filter(item => item.native);
+    if (!valid.length && !native.length) {
       for (const item of named) {
         for (const key of targets) {
           this.setResult(item.node.id, key, { status: 'unsupported', latency: null, checkedAt: new Date().toISOString() });
@@ -188,14 +190,15 @@ class ProbeManager {
       const controllerPort = await freePort();
       const token = crypto.randomBytes(18).toString('hex');
       const secret = crypto.randomBytes(18).toString('hex');
-      this.feed = { token, body: `${valid.map(item => item.link).join('\n')}\n` };
+      this.feed = valid.length ? { token, body: `${valid.map(item => item.link).join('\n')}\n` } : null;
       const config = {
         'log-level': 'warning',
         'allow-lan': false,
         mode: 'rule',
         'external-controller': `127.0.0.1:${controllerPort}`,
         secret,
-        'proxy-providers': {
+        proxies: native.map(item => ({ ...structuredClone(item.native), name: item.name })),
+        'proxy-providers': valid.length ? {
           batch: {
             type: 'http',
             url: `http://127.0.0.1:${this.serverPort}/api/internal/probe/${token}`,
@@ -203,8 +206,8 @@ class ProbeManager {
             interval: 3600,
             'health-check': { enable: false, url: TARGETS.google, interval: 3600 },
           },
-        },
-        'proxy-groups': [{ name: 'PROBE', type: 'select', use: ['batch'] }],
+        } : {},
+        'proxy-groups': [{ name: 'PROBE', type: 'select', ...(valid.length ? { use: ['batch'] } : {}), ...(native.length ? { proxies: native.map(item => item.name) } : {}) }],
         rules: ['MATCH,DIRECT'],
       };
       if (getSelectedInterface()) config['interface-name'] = getSelectedInterface();
@@ -226,16 +229,26 @@ class ProbeManager {
         return { response, body };
       };
       let available = new Set();
+      let providerReady = valid.length === 0;
       for (let attempt = 0; attempt < 60; attempt += 1) {
         if (this.stopRequested) return;
         if (spawnError) throw spawnError;
         if (child.exitCode !== null) throw new Error('Mihomo 进程提前退出');
         try {
-          const { response, body } = await request('/providers/proxies/batch', 1200);
-          if (response.ok && Array.isArray(body.proxies)) {
-            available = new Set(body.proxies.map(item => item.name));
-            if (available.size) break;
+          if (native.length) {
+            const { response, body } = await request('/proxies', 1200);
+            if (response.ok && body.proxies) {
+              for (const item of native) if (body.proxies[item.name]) available.add(item.name);
+            }
           }
+          if (valid.length) {
+            const { response, body } = await request('/providers/proxies/batch', 1200);
+            if (response.ok && Array.isArray(body.proxies) && body.proxies.length) {
+              providerReady = true;
+              for (const item of body.proxies) available.add(item.name);
+            }
+          }
+          if (available.size && providerReady && native.every(item => available.has(item.name))) break;
         } catch {
           // Provider startup is asynchronous.
         }
@@ -255,7 +268,9 @@ class ProbeManager {
             let lastError = null;
             for (let sample = 0; sample < samples && !this.stopRequested; sample += 1) {
               try {
-                const route = `/providers/proxies/batch/${encodeURIComponent(item.name)}/healthcheck?url=${encodeURIComponent(TARGETS[key])}&timeout=7000`;
+                const route = item.native
+                  ? `/proxies/${encodeURIComponent(item.name)}/delay?url=${encodeURIComponent(TARGETS[key])}&timeout=7000`
+                  : `/providers/proxies/batch/${encodeURIComponent(item.name)}/healthcheck?url=${encodeURIComponent(TARGETS[key])}&timeout=7000`;
                 const { response, body } = await request(route, 10000);
                 if (response.ok && Number.isFinite(body.delay)) delays.push(body.delay);
                 else lastError = body.message || `HTTP ${response.status}`;

@@ -9,7 +9,9 @@ async function main() {
   const userData = await fs.mkdtemp(path.join(os.tmpdir(), 'vpn-desktop-smoke-'));
   const fixture = http.createServer((request, response) => {
     response.setHeader('Content-Type', 'text/plain; charset=utf-8');
-    response.end(request.url.endsWith('counts.json')
+    response.end(request.url === '/custom.txt'
+      ? 'vless://11111111-1111-4111-8111-111111111111@127.0.0.1:1?security=none#Custom-Desktop-Smoke\n'
+      : request.url.endsWith('counts.json')
       ? '{}'
       : 'vless://11111111-1111-4111-8111-111111111111@127.0.0.1:443?security=tls&sni=example.com#Desktop-Smoke\n');
   });
@@ -59,6 +61,41 @@ async function main() {
     } finally {
       await application.evaluate(({ clipboard }, value) => clipboard.writeText(value), originalClipboard);
     }
+    await page.locator('[data-scope="custom"]').click();
+    await page.waitForFunction(() => document.querySelector('#metricTotal').textContent === '0');
+    await page.locator('#subscriptionName').fill('桌面订阅');
+    await page.locator('#subscriptionInput').fill(`http://127.0.0.1:${fixture.address().port}/custom.txt`);
+    await page.locator('#importSubscription').click();
+    await page.waitForFunction(() => document.querySelector('#metricTotal').textContent === '1');
+    await page.locator('#subscriptionName').fill('Clash 订阅');
+    await page.locator('#subscriptionInput').fill('proxies:\n  - name: Custom-Clash-Smoke\n    type: trojan\n    server: 127.0.0.1\n    port: 1\n    password: fixture-password\n');
+    await page.locator('#importSubscription').click();
+    await page.waitForFunction(() => document.querySelector('#metricTotal').textContent === '2');
+    const started = page.waitForResponse(response => new URL(response.url()).pathname === '/api/test' && response.request().method() === 'POST');
+    await page.locator('#testFiltered').click();
+    const startedResponse = await started;
+    assert.equal(startedResponse.status(), 202);
+    assert.equal((await startedResponse.json()).total, 6, 'Both URI and Clash nodes must test all three targets');
+    const testDeadline = Date.now() + 30000;
+    let finalStatus;
+    do {
+      finalStatus = await (await fetch(`${serviceUrl}/api/status`)).json();
+      if (!finalStatus.testing && finalStatus.progress.done === 6) break;
+      await new Promise(resolve => setTimeout(resolve, 100));
+    } while (Date.now() < testDeadline);
+    assert.equal(finalStatus.testing, false, 'The mixed subscription test must finish');
+    assert.equal(finalStatus.progress.done, 6);
+    const custom = await (await fetch(`${serviceUrl}/api/nodes?scope=custom`)).json();
+    for (const node of custom.nodes) {
+      for (const target of ['google', 'telegram', 'cloudflare']) {
+        assert.ok(node.tests[target]?.checkedAt, `${node.name} must have a ${target} test result: ${JSON.stringify({ tests: node.tests, status: finalStatus })}`);
+        assert.equal(node.tests[target].samples, 1, `Mihomo must load ${node.name} before testing ${target}: ${JSON.stringify(node.tests[target])}`);
+        assert.ok(['ok', 'failed'].includes(node.tests[target].status));
+      }
+    }
+    assert.equal((await (await fetch(`${serviceUrl}/api/nodes?scope=active`)).json()).nodes.length, 1, 'Custom imports must preserve the public scope');
+    assert.equal((await (await fetch(`${serviceUrl}/api/subscriptions`)).json()).subscriptions.length, 2);
+    await page.waitForFunction(() => !document.querySelector('#testFiltered').disabled);
     assert.deepEqual(errors, []);
     await fs.mkdir(path.resolve(__dirname, '..', '.cache'), { recursive: true });
     await page.screenshot({ path: path.resolve(__dirname, '..', '.cache', 'desktop-smoke.png') });

@@ -192,6 +192,7 @@ function hasUnknownParams(query, allowed) {
 }
 
 function toClashProxy(node) {
+  if (node?.clashProxy) return { ...structuredClone(node.clashProxy), name: node.name || node.clashProxy.name };
   if (!node || typeof node.link !== 'string') return null;
   const name = node.name || `${node.protocol} ${node.host}:${node.port}`;
   const common = { name, server: node.host, port: node.port };
