@@ -227,7 +227,7 @@ h1 { margin: 5px 0 0; font-size: 27px; line-height: 33px; color: #193d37; font-w
   .action-bar { padding-top: 12px; }
   .selection-tools { flex-wrap: wrap; gap: 8px 10px; }
   .selection-count { padding-left: 9px; }
-  .action-buttons { gap: 4px; flex-wrap: nowrap; }
+  .action-buttons { gap: 4px; }
   .action-buttons .button { padding: 0 9px; }
   .action-buttons #copySelected, .action-buttons #copyFiltered, .action-buttons #testSelected { width: 34px; padding: 0; }
   .action-buttons #copySelected span, .action-buttons #copyFiltered span, .action-buttons #testSelected span { display: none; }

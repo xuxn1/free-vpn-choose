@@ -42,12 +42,14 @@ const icons = {
 };
 
 const targets = ['google', 'telegram', 'cloudflare'];
+const failedTestStatuses = new Set(['timeout', 'error', 'failed', 'unstable', 'unsupported', 'unavailable']);
 const sortFields = new Set(['name', 'protocol', 'location', 'ip', 'googleMs', 'telegramMs', 'cloudflareMs', 'source']);
 const regionNames = new Intl.DisplayNames(['zh-CN'], { type: 'region' });
 const state = {
   nodes: [],
   filtered: [],
   selectedIds: new Set(),
+  removedNodeIds: { active: new Set(), all: new Set(), custom: new Set() },
   scope: 'active',
   query: '',
   protocol: 'all',
@@ -171,6 +173,7 @@ document.querySelector('#app').innerHTML = `
           </div>
           <button class="button button-outline" type="button" id="testSelected" disabled title="测速已选节点"><i data-lucide="activity"></i><span>测速所选</span></button>
           <button class="button button-primary" type="button" id="testFiltered" title="测速当前筛选结果"><i data-lucide="zap"></i><span>测速列表</span></button>
+          <button class="button button-outline" type="button" id="keepAvailable" disabled title="清理当前列表中三项延迟均失败的节点，保留未测速节点；刷新订阅或重新加载页面可恢复"><i data-lucide="check"></i><span>保留可用</span></button>
           <div class="export-wrap" id="exportWrap">
             <button class="button button-outline" type="button" id="exportButton" aria-expanded="false" aria-haspopup="true" title="导出节点订阅"><i data-lucide="download"></i><span>导出</span><i data-lucide="chevron-down" class="button-chevron"></i></button>
             <div class="export-menu" id="exportMenu" hidden>
@@ -410,6 +413,32 @@ function matchesResult(node) {
   return tests.every(test => !test || ['untested', 'pending'].includes(test.status));
 }
 
+function isFullyFailed(node) {
+  return targets.every(target => {
+    const test = node.tests?.[target];
+    return failedTestStatuses.has(test?.status) && latencyValue(test) === null;
+  });
+}
+
+function renderCleanupButton() {
+  const busy = state.loading || state.testing || state.refreshing || state.importing || Boolean(state.removingSubscription) || state.scope === 'all' && state.legacyLoading;
+  $('#keepAvailable').disabled = busy || !state.filtered.some(isFullyFailed);
+}
+
+function keepAvailableNodes() {
+  if ($('#keepAvailable').disabled) return;
+  const removedIds = new Set(state.filtered.filter(isFullyFailed).map(node => node.id));
+  for (const id of removedIds) {
+    state.removedNodeIds[state.scope].add(id);
+    state.selectedIds.delete(id);
+  }
+  state.nodes = state.nodes.filter(node => !removedIds.has(node.id));
+  renderFilterOptions();
+  applyFilters();
+  renderMetrics();
+  showToast(`已清理 ${removedIds.size.toLocaleString('zh-CN')} 条全部测速失败的节点，重新加载页面可恢复`);
+}
+
 function applyFilters() {
   const query = state.query.trim().toLocaleLowerCase();
   state.filtered = state.nodes.filter(node => {
@@ -430,6 +459,7 @@ function applyFilters() {
   $('#testFiltered').disabled = empty || state.testing || state.refreshing || state.importing || Boolean(state.removingSubscription) || state.status?.probeAvailable === false;
   $('#exportButton').disabled = empty;
   renderSelection();
+  renderCleanupButton();
 }
 
 function renderSelection() {
@@ -487,6 +517,7 @@ function renderStatus() {
   renderSelection();
   $('#testSelected').disabled ||= busy;
   renderSubscriptionControls();
+  renderCleanupButton();
 }
 
 function renderSubscriptionControls() {
@@ -580,7 +611,7 @@ async function loadNodes() {
     const response = await request(`/api/nodes?scope=${state.scope}`);
     const data = await response.json();
     if (currentId !== requestId) return;
-    state.nodes = (Array.isArray(data.nodes) ? data.nodes : []).map(normalizeNode);
+    state.nodes = (Array.isArray(data.nodes) ? data.nodes : []).filter(node => !state.removedNodeIds[state.scope].has(node.id)).map(normalizeNode);
     const ids = new Set(state.nodes.map(node => node.id));
     for (const id of state.selectedIds) if (!ids.has(id)) state.selectedIds.delete(id);
     for (const node of state.nodes) node.selected = state.selectedIds.has(node.id);
@@ -776,6 +807,7 @@ $('#copySelected').addEventListener('click', () => copyLinks(selectedNodes()));
 $('#copyFiltered').addEventListener('click', () => copyLinks(state.filtered));
 $('#testSelected').addEventListener('click', () => runTest(selectedNodes()));
 $('#testFiltered').addEventListener('click', () => runTest(state.filtered));
+$('#keepAvailable').addEventListener('click', keepAvailableNodes);
 
 $('#subscriptionForm').addEventListener('submit', async event => {
   event.preventDefault();
@@ -842,6 +874,7 @@ $('#refreshButton').addEventListener('click', async () => {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ scope })
     });
+    for (const affectedScope of scope === 'custom' ? ['custom'] : ['active', 'all']) state.removedNodeIds[affectedScope].clear();
     await loadStatus();
     if (scope === state.scope && !state.refreshing) {
       await loadNodes();

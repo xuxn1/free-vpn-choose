@@ -90,12 +90,26 @@ async function main() {
       for (const target of ['google', 'telegram', 'cloudflare']) {
         assert.ok(node.tests[target]?.checkedAt, `${node.name} must have a ${target} test result: ${JSON.stringify({ tests: node.tests, status: finalStatus })}`);
         assert.equal(node.tests[target].samples, 1, `Mihomo must load ${node.name} before testing ${target}: ${JSON.stringify(node.tests[target])}`);
-        assert.ok(['ok', 'failed'].includes(node.tests[target].status));
+        assert.equal(node.tests[target].status, 'failed', 'The closed fixture port must fail every target');
+        assert.equal(node.tests[target].latency, null);
       }
     }
     assert.equal((await (await fetch(`${serviceUrl}/api/nodes?scope=active`)).json()).nodes.length, 1, 'Custom imports must preserve the public scope');
     assert.equal((await (await fetch(`${serviceUrl}/api/subscriptions`)).json()).subscriptions.length, 2);
     await page.waitForFunction(() => !document.querySelector('#testFiltered').disabled);
+    assert.equal(await page.locator('#keepAvailable').isEnabled(), true);
+    await page.locator('#selectAll').check();
+    await page.locator('#keepAvailable').click();
+    assert.equal(await page.locator('#metricTotal').textContent(), '0');
+    assert.equal(await page.locator('#selectionCount').textContent(), '已选 0 条');
+    assert.equal(await page.locator('#copyFiltered').isDisabled(), true);
+    assert.equal(await page.locator('#copySelected').isDisabled(), true);
+    assert.equal(await page.locator('#exportButton').isDisabled(), true);
+    assert.equal((await (await fetch(`${serviceUrl}/api/subscriptions`)).json()).subscriptions.length, 2, 'Cleanup must preserve subscription sources');
+    assert.equal((await (await fetch(`${serviceUrl}/api/nodes?scope=custom`)).json()).nodes.length, 2, 'Cleanup must preserve backend nodes');
+    await page.reload();
+    await page.locator('[data-scope="custom"]').click();
+    await page.waitForFunction(() => document.querySelector('#metricTotal').textContent === '2');
     assert.deepEqual(errors, []);
     await fs.mkdir(path.resolve(__dirname, '..', '.cache'), { recursive: true });
     await page.screenshot({ path: path.resolve(__dirname, '..', '.cache', 'desktop-smoke.png') });

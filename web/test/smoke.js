@@ -19,6 +19,100 @@ const customNode = { id: 'private-node', name: '我的香港节点', protocol: '
 let subscriptions = [];
 let customRefreshPolls = 0;
 
+async function testKeepAvailable(browser) {
+  const cleanupNodes = [
+    ...nodes,
+    { ...nodes[0], id: 'failed-jp', link: 'trojan://failed-jp', tests: { google: { status: 'timeout' }, telegram: { status: 'error' }, cloudflare: { status: 'failed' } } },
+    { ...nodes[1], id: 'failed-us', link: 'trojan://failed-us', tests: { google: { status: 'unstable' }, telegram: { status: 'unsupported' }, cloudflare: { status: 'unavailable' } } },
+    { ...nodes[0], id: 'partial', link: 'trojan://partial', tests: { google: { status: 'failed' }, telegram: { status: 'pending' }, cloudflare: null } },
+    { ...nodes[0], id: 'in-progress', link: 'trojan://in-progress', tests: { google: { status: 'failed' }, telegram: { status: 'testing' }, cloudflare: { status: 'failed' } } },
+    { ...nodes[0], id: 'zero-delay', link: 'trojan://zero-delay', tests: { google: { status: 'failed', latency: 0 }, telegram: { status: 'failed' }, cloudflare: { status: 'failed' } } }
+  ];
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, permissions: ['clipboard-read', 'clipboard-write'] });
+  const cleanup = await context.newPage();
+  cleanup.on('pageerror', error => errors.push(error.message));
+  const calls = [];
+  let version = 1;
+  let testing = false;
+  await cleanup.route('**/api/**', async route => {
+    const path = new URL(route.request().url()).pathname;
+    const body = route.request().postDataJSON();
+    calls.push({ path, body });
+    let data;
+    if (path === '/api/nodes') data = { nodes: cleanupNodes, sourceCount: 3, version };
+    else if (path === '/api/status') data = { probeAvailable: true, testing, refreshing: false, customRefreshing: false, version };
+    else if (path === '/api/network') data = { interfaces: [], selectedInterface: null };
+    else if (path === '/api/subscriptions') data = { subscriptions: [] };
+    else if (path === '/api/export') {
+      await route.fulfill({ contentType: 'text/plain', body: 'proxies: []' });
+      return;
+    } else data = { message: '已开始刷新订阅' };
+    await route.fulfill({ contentType: 'application/json', body: JSON.stringify(data) });
+  });
+
+  try {
+    await cleanup.goto(`http://127.0.0.1:${address.port}`);
+    await cleanup.waitForFunction(() => document.querySelector('#metricTotal').textContent === '8');
+    assert.equal(await cleanup.locator('#keepAvailable').isEnabled(), true);
+
+    testing = true;
+    version += 1;
+    await cleanup.waitForFunction(() => document.querySelector('#keepAvailable').disabled);
+    testing = false;
+    version += 1;
+    await cleanup.waitForFunction(() => !document.querySelector('#keepAvailable').disabled);
+
+    await cleanup.locator('#countryFilter').selectOption('日本');
+    await cleanup.locator('#selectAll').check();
+    assert.equal(await cleanup.locator('#selectionCount').textContent(), '已选 5 条');
+    await cleanup.locator('#keepAvailable').click();
+    assert.equal(await cleanup.locator('#metricTotal').textContent(), '7', 'Cleanup must only remove fully failed nodes in the current filtered list');
+    assert.equal(await cleanup.locator('#tableCount').textContent(), '4 条 / 共 7 条');
+    assert.equal(await cleanup.locator('#selectionCount').textContent(), '已选 4 条', 'Removed nodes must also leave the selection');
+    assert.equal(await cleanup.locator('#keepAvailable').isDisabled(), true, 'Partially available, pending and in-progress nodes must be kept');
+
+    await cleanup.locator('#exportButton').click();
+    await cleanup.locator('#exportRange').selectOption('selected');
+    const exported = cleanup.waitForRequest(request => new URL(request.url()).pathname === '/api/export');
+    await cleanup.locator('[data-copy-export="clash"]').click();
+    assert.deepEqual((await exported).postDataJSON().ids.sort(), ['a', 'in-progress', 'partial', 'zero-delay']);
+
+    await cleanup.locator('#countryFilter').selectOption('all');
+    await cleanup.locator('#keepAvailable').click();
+    assert.equal(await cleanup.locator('#metricTotal').textContent(), '6');
+    assert.equal(await cleanup.locator('#metricReady').textContent(), '3', 'Successful zero-millisecond results must be retained');
+    assert.equal(await cleanup.locator('#keepAvailable').isDisabled(), true);
+    await cleanup.locator('#copyFiltered').click();
+    const copied = await cleanup.evaluate(() => navigator.clipboard.readText());
+    assert.deepEqual(copied.split(/\r?\n/).sort(), cleanupNodes.filter(node => !node.id.startsWith('failed-')).map(node => node.link).sort(), 'Copy must exclude cleaned rows and retain untested nodes');
+
+    const poll = cleanup.waitForResponse(response => new URL(response.url()).pathname === '/api/nodes');
+    version += 1;
+    await poll;
+    await cleanup.waitForFunction(() => document.querySelector('#metricTotal').textContent === '6');
+    assert.equal(await cleanup.locator('#tableCount').textContent(), '6 条', 'Background polling must not restore cleaned rows');
+    await cleanup.locator('[data-scope="all"]').click();
+    await cleanup.waitForFunction(() => document.querySelector('#metricTotal').textContent === '8');
+    await cleanup.locator('[data-scope="active"]').click();
+    await cleanup.waitForFunction(() => document.querySelector('#metricTotal').textContent === '6');
+
+    await cleanup.locator('#refreshButton').click();
+    await cleanup.waitForFunction(() => document.querySelector('#metricTotal').textContent === '8');
+    assert.equal(await cleanup.locator('#keepAvailable').isEnabled(), true, 'Explicit subscription refresh must restore cleaned nodes');
+    await cleanup.locator('#keepAvailable').click();
+    assert.equal(await cleanup.locator('#metricTotal').textContent(), '6');
+    await cleanup.reload();
+    await cleanup.waitForFunction(() => document.querySelector('#metricTotal').textContent === '8');
+
+    await cleanup.setViewportSize({ width: 390, height: 844 });
+    assert.equal(await cleanup.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, 'Cleanup controls must fit mobile width');
+    const buttonBox = await cleanup.locator('#keepAvailable').boundingBox();
+    assert.ok(buttonBox.x >= 0 && buttonBox.x + buttonBox.width <= 390, 'Cleanup button must remain accessible on mobile');
+  } finally {
+    await context.close();
+  }
+}
+
 try {
   try {
     browser = await chromium.launch({ channel: 'chrome', headless: true });
@@ -170,6 +264,7 @@ try {
   await page.waitForFunction(() => document.querySelector('#metricTotal').textContent === '0');
   assert.ok(apiCalls.some(call => call.path === '/api/subscriptions/private-subscription' && call.method === 'DELETE'));
   assert.equal(await page.locator('#testFiltered').isDisabled(), true);
+  await testKeepAvailable(browser);
   assert.deepEqual(errors, []);
   console.log('Frontend smoke test passed');
 } finally {
