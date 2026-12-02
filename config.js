@@ -13,5 +13,7 @@ const webPort = readPort('WEB_PORT', 5175);
 const apiHost = host === '0.0.0.0' ? '127.0.0.1' : host === '::' ? '::1' : host;
 const apiUrl = `http://${apiHost.includes(':') ? `[${apiHost}]` : apiHost}:${port}`;
 const cacheDir = process.env.CACHE_DIR;
+const openSubscriptionToken = process.env.OPEN_SUBSCRIPTION_TOKEN || '';
+const openSubscriptionFormat = process.env.OPEN_SUBSCRIPTION_FORMAT || 'base64';
 
-module.exports = { host, port, webPort, apiUrl, cacheDir };
+module.exports = { host, port, webPort, apiUrl, cacheDir, openSubscriptionToken, openSubscriptionFormat };

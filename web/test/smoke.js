@@ -153,6 +153,10 @@ try {
     else if (path === '/api/export') {
       await route.fulfill({ status: 200, contentType: 'text/plain', body: 'proxies: []' });
       return;
+    } else if (path === '/api/subscription-url') {
+      body = { enabled: true, url: 'http://127.0.0.1:3100/api/subscription/test-token', message: '可直接添加到 v2rayN 的订阅地址' };
+    } else if (path === '/api/cleanup-failed') {
+      body = { message: '已删除 2 条失败节点', removed: 2 };
     } else body = { message: '已开始测速' };
     await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
   });
@@ -161,6 +165,16 @@ try {
   await page.locator('#metricTotal').getByText('3').waitFor();
   assert.equal(await page.locator('#tableCount').textContent(), '3 条');
   assert.equal(await page.locator('#metricReady').textContent(), '2');
+
+  await page.locator('#subscriptionUrlValue').getByText('http://127.0.0.1:3100/api/subscription/test-token').waitFor();
+  assert.equal(await page.locator('#copySubscriptionUrl').isEnabled(), true);
+  await page.locator('#copySubscriptionUrl').click();
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), 'http://127.0.0.1:3100/api/subscription/test-token');
+  assert.equal(await page.locator('#autoCleanup').isChecked(), false);
+  await page.locator('#autoCleanup').check();
+  assert.equal(await page.evaluate(() => localStorage.getItem('autoCleanup')), '1');
+  await page.locator('#autoCleanup').uncheck();
+  assert.equal(await page.evaluate(() => localStorage.getItem('autoCleanup')), '0');
 
   await page.locator('#searchInput').fill('东京');
   await page.waitForFunction(() => document.querySelector('#tableCount').textContent.startsWith('1 条'));
@@ -181,8 +195,14 @@ try {
   await page.locator('#testSelected').click();
   assert.equal(apiCalls.filter(call => call.path === '/api/test').at(-1)?.body.mode, 'accurate');
 
-  await page.mouse.click(box.x + 1339, box.y + 70);
+  // The copy-action cell is the last column. With the new sidebar the table is
+  // horizontally scrollable, so scroll it fully right before clicking by visible
+  // coordinates instead of assuming a fixed absolute offset.
+  await page.locator('#tableViewport').evaluate(el => { el.scrollLeft = el.scrollWidth; });
+  const scrolledBox = await page.locator('#tableHost').boundingBox();
+  await page.mouse.click(scrolledBox.x + 1339, scrolledBox.y + 70);
   assert.equal(await page.evaluate(() => navigator.clipboard.readText()), 'vmess://alpha');
+  await page.locator('#tableViewport').evaluate(el => { el.scrollLeft = 0; });
 
   await page.mouse.click(box.x + 120, box.y + 22);
   await page.waitForFunction(() => document.querySelector('#sortField').value === 'name');
@@ -199,6 +219,29 @@ try {
   await page.locator('[data-copy-export="clash"]').click();
   await page.waitForFunction(async () => (await navigator.clipboard.readText()) === 'proxies: []');
   assert.equal(await page.evaluate(() => navigator.clipboard.readText()), 'proxies: []');
+
+  // Batch export: selecting rows exposes a dedicated "导出选中" button that opens
+  // a format dialog and posts exactly the selected ids to /api/export.
+  assert.equal(await page.locator('#exportSelected').isEnabled(), true);
+  await page.locator('#exportSelected').click();
+  assert.equal(await page.locator('#exportDialog').isVisible(), true);
+  assert.match(await page.locator('#exportDialogSummary').textContent(), /已选 1 条/);
+  await page.locator('input[name="exportFormat"][value="base64"]').check();
+  const bulkExport = page.waitForRequest(request => new URL(request.url()).pathname === '/api/export');
+  await page.locator('#exportDialogConfirm').click();
+  const bulkBody = (await bulkExport).postDataJSON();
+  assert.equal(bulkBody.format, 'base64');
+  assert.deepEqual(bulkBody.ids, ['a']);
+  assert.equal(bulkBody.scope, 'active');
+  assert.equal(await page.locator('#exportDialog').isVisible(), false, 'Dialog must close after starting the export');
+  await page.locator('#clearSelection').click();
+  assert.equal(await page.locator('#exportSelected').isDisabled(), true);
+
+  // Theme switch changes the document theme without touching the API.
+  await page.locator('#themeToggle').click();
+  assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), 'dark');
+  await page.locator('#themeToggle').click();
+  assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), 'light');
 
   const networkUpdate = page.waitForRequest(request => request.url().includes('/api/network') && request.method() === 'POST');
   await page.locator('#networkInterface').selectOption('Ethernet');

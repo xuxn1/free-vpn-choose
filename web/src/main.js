@@ -2,18 +2,27 @@ import * as VTable from '@visactor/vtable';
 import {
   Activity,
   ArrowDownUp,
+  BookOpen,
+  ChartNoAxesCombined,
   Check,
   ChevronDown,
+  ChevronRight,
   Clipboard,
   Copy,
   Download,
   ExternalLink,
+  FileCode,
   Filter,
   Globe2,
+  Layers,
+  Link2,
+  ListFilter,
   LoaderCircle,
+  Moon,
   RefreshCw,
   Search,
   Server,
+  Sun,
   Wifi,
   X,
   Zap,
@@ -24,18 +33,27 @@ import './style.css';
 const icons = {
   Activity,
   ArrowDownUp,
+  BookOpen,
+  ChartNoAxesCombined,
   Check,
   ChevronDown,
+  ChevronRight,
   Clipboard,
   Copy,
   Download,
   ExternalLink,
+  FileCode,
   Filter,
   Globe2,
+  Layers,
+  Link2,
+  ListFilter,
   LoaderCircle,
+  Moon,
   RefreshCw,
   Search,
   Server,
+  Sun,
   Wifi,
   X,
   Zap
@@ -70,7 +88,13 @@ const state = {
   subscriptionsLoading: false,
   subscriptionError: '',
   importing: false,
-  removingSubscription: null
+  removingSubscription: null,
+  theme: document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light',
+  exporting: false,
+  subscriptionUrl: null,
+  subscriptionEnabled: false,
+  autoCleanup: localStorage.getItem('autoCleanup') === '1',
+  cleaning: false
 };
 
 let table;
@@ -81,35 +105,65 @@ let searchTimer;
 let toastTimer;
 
 document.querySelector('#app').innerHTML = `
-  <header class="app-header">
-    <div class="brand">
-      <span class="brand-symbol" aria-hidden="true"><span></span><span></span><span></span></span>
-      <div class="brand-copy">
-        <strong>节点调度台</strong>
-        <a href="https://github.com/Hidashimora/free-vpn-anti-rkn" target="_blank" rel="noopener noreferrer" title="查看订阅数据源">Hidashimora / free-vpn-anti-rkn <i data-lucide="external-link"></i></a>
+  <div class="app-shell">
+    <aside class="app-sidebar" aria-label="主导航">
+      <div class="sidebar-brand">
+        <span class="brand-symbol" aria-hidden="true"><span></span><span></span><span></span></span>
+        <div class="brand-copy">
+          <strong>节点调度台</strong>
+          <span>NODE DIRECTORY</span>
+        </div>
       </div>
-    </div>
-    <div class="header-right">
-      <span class="sync-status" id="syncStatus"><span class="status-dot"></span><span id="syncText">正在连接</span></span>
-      <span class="last-updated" id="lastUpdated">等待数据</span>
-    </div>
-  </header>
-
-  <main class="workspace">
-    <section class="overview" aria-label="节点概览">
-      <div class="overview-title">
-        <span class="eyebrow">NODE DIRECTORY</span>
-        <h1>订阅节点</h1>
+      <nav class="sidebar-nav">
+        <a class="nav-item active" href="#overview"><i data-lucide="chart-no-axes-combined"></i><span>概览</span></a>
+        <a class="nav-item" href="#controls"><i data-lucide="list-filter"></i><span>节点筛选</span></a>
+        <a class="nav-item" href="#tableSection"><i data-lucide="layers"></i><span>节点列表</span></a>
+        <a class="nav-item" href="https://github.com/Hidashimora/free-vpn-anti-rkn" target="_blank" rel="noopener noreferrer"><i data-lucide="book-open"></i><span>订阅数据源</span><i data-lucide="external-link" class="nav-external"></i></a>
+      </nav>
+      <div class="sidebar-footer">
+        <div class="sidebar-tip"><i data-lucide="zap"></i><span>快速测速 + 批量导出<br />节点管理一步到位</span></div>
       </div>
-      <dl class="metrics">
-        <div><dt>节点总数</dt><dd id="metricTotal">--</dd></div>
-        <div><dt>测速可用</dt><dd id="metricReady">--</dd></div>
-        <div><dt>覆盖地区</dt><dd id="metricRegions">--</dd></div>
-        <div><dt>订阅文件</dt><dd id="metricSources">--</dd></div>
-      </dl>
-    </section>
+    </aside>
 
-    <section class="controls" aria-label="节点筛选和操作">
+    <div class="app-main">
+      <header class="app-header">
+        <div class="header-leading"><span class="header-eyebrow">工作台</span><strong>订阅节点</strong></div>
+        <div class="header-right">
+          <span class="sync-status" id="syncStatus"><span class="status-dot"></span><span id="syncText">正在连接</span></span>
+          <span class="last-updated" id="lastUpdated">等待数据</span>
+          <button class="icon-button" id="themeToggle" type="button" title="切换明暗主题" aria-label="切换明暗主题"><i data-lucide="moon"></i></button>
+        </div>
+      </header>
+
+      <main class="workspace">
+        <section class="overview" id="overview" aria-label="节点概览">
+          <div class="overview-title">
+            <h1>订阅节点</h1>
+            <p>集中查看、测速并导出所有订阅节点。</p>
+          </div>
+          <dl class="metrics">
+            <div class="metric-card"><dt><i data-lucide="layers"></i>节点总数</dt><dd id="metricTotal">--</dd></div>
+            <div class="metric-card"><dt><i data-lucide="activity"></i>测速可用</dt><dd id="metricReady">--</dd></div>
+            <div class="metric-card"><dt><i data-lucide="globe-2"></i>覆盖地区</dt><dd id="metricRegions">--</dd></div>
+            <div class="metric-card"><dt><i data-lucide="file-code"></i>订阅文件</dt><dd id="metricSources">--</dd></div>
+          </dl>
+        </section>
+
+        <section class="subscription-url-card card" id="subscriptionUrlCard" aria-label="v2rayN 订阅地址" hidden>
+          <div class="subscription-url-copy">
+            <i data-lucide="link-2" aria-hidden="true"></i>
+            <div>
+              <strong>v2rayN 订阅地址</strong>
+              <span id="subscriptionUrlHint">设置 OPEN_SUBSCRIPTION_TOKEN 后可获取</span>
+            </div>
+          </div>
+          <div class="subscription-url-actions">
+            <code id="subscriptionUrlValue"></code>
+            <button class="button button-quiet" type="button" id="copySubscriptionUrl" disabled><i data-lucide="copy"></i><span>复制订阅地址</span></button>
+          </div>
+        </section>
+
+        <section class="controls card" id="controls" aria-label="节点筛选和操作">
       <div class="controls-primary">
         <div class="segmented" role="group" aria-label="订阅范围">
           <button class="segment active" type="button" data-scope="active" aria-pressed="true">当前订阅</button>
@@ -167,6 +221,7 @@ document.querySelector('#app').innerHTML = `
         <div class="action-buttons">
           <button class="button button-quiet" type="button" id="copySelected" disabled title="复制已选节点链接"><i data-lucide="copy"></i><span>复制所选</span></button>
           <button class="button button-quiet" type="button" id="copyFiltered" title="复制当前筛选结果的链接"><i data-lucide="clipboard"></i><span>复制列表</span></button>
+          <button class="button button-export-selected" type="button" id="exportSelected" disabled title="批量导出已选节点"><i data-lucide="download"></i><span>导出选中</span></button>
           <div class="segmented test-mode" role="group" aria-label="测速模式">
             <button class="segment active" type="button" data-mode="quick" aria-pressed="true" title="每个目标测 1 次，同时测速 4 个节点">快速</button>
             <button class="segment" type="button" data-mode="accurate" aria-pressed="false" title="每个目标测 3 次取中位数，同时测速 2 个节点">精准</button>
@@ -174,6 +229,7 @@ document.querySelector('#app').innerHTML = `
           <button class="button button-outline" type="button" id="testSelected" disabled title="测速已选节点"><i data-lucide="activity"></i><span>测速所选</span></button>
           <button class="button button-primary" type="button" id="testFiltered" title="测速当前筛选结果"><i data-lucide="zap"></i><span>测速列表</span></button>
           <button class="button button-outline" type="button" id="keepAvailable" disabled title="清理当前列表中三项延迟均失败的节点，保留未测速节点；刷新订阅或重新加载页面可恢复"><i data-lucide="check"></i><span>保留可用</span></button>
+          <label class="auto-clean-toggle" title="测速结束后自动从订阅源删除三项延迟均失败的节点"><input type="checkbox" id="autoCleanup" /><span>测速后自动清理失败</span></label>
           <div class="export-wrap" id="exportWrap">
             <button class="button button-outline" type="button" id="exportButton" aria-expanded="false" aria-haspopup="true" title="导出节点订阅"><i data-lucide="download"></i><span>导出</span><i data-lucide="chevron-down" class="button-chevron"></i></button>
             <div class="export-menu" id="exportMenu" hidden>
@@ -194,7 +250,7 @@ document.querySelector('#app').innerHTML = `
 
     <section class="notice-area" id="noticeArea" aria-live="polite"></section>
 
-    <section class="table-section" aria-label="节点列表">
+    <section class="table-section card" id="tableSection" aria-label="节点列表">
       <div class="table-heading">
         <div><h2>节点列表</h2><span class="table-count" id="tableCount">正在加载</span></div>
         <span class="table-hint">响应延迟 · ms</span>
@@ -209,13 +265,93 @@ document.querySelector('#app').innerHTML = `
       </div>
       <div class="table-footer"><span id="footerSummary">--</span><span id="footerHint">节点链接可直接粘贴至 v2rayN</span></div>
     </section>
-  </main>
+      </main>
+    </div>
+  </div>
+
+  <div class="modal-mask" id="exportDialog" hidden>
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="exportDialogTitle">
+      <div class="modal-header">
+        <div><h2 id="exportDialogTitle">导出选中节点</h2><p id="exportDialogSummary">已选 0 条节点</p></div>
+        <button class="icon-button" id="exportDialogClose" type="button" aria-label="关闭"><i data-lucide="x"></i></button>
+      </div>
+      <div class="modal-body">
+        <p class="modal-label">选择导出格式</p>
+        <label class="format-option"><input type="radio" name="exportFormat" value="links" checked /><span class="format-icon"><i data-lucide="link-2"></i></span><span><strong>原始链接</strong><small>TXT · v2rayN 直接导入</small></span></label>
+        <label class="format-option"><input type="radio" name="exportFormat" value="base64" /><span class="format-icon"><i data-lucide="clipboard"></i></span><span><strong>Base64 订阅</strong><small>TXT · 订阅地址内容</small></span></label>
+        <label class="format-option"><input type="radio" name="exportFormat" value="clash" /><span class="format-icon"><i data-lucide="file-code"></i></span><span><strong>Clash 配置</strong><small>YAML · 兼容节点</small></span></label>
+      </div>
+      <div class="modal-footer">
+        <button class="button button-quiet" type="button" id="exportDialogCancel">取消</button>
+        <button class="button button-primary" type="button" id="exportDialogConfirm"><i data-lucide="download"></i><span>下载文件</span></button>
+      </div>
+    </div>
+  </div>
+
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 `;
 
 createIcons({ icons, attrs: { 'stroke-width': 1.8, 'aria-hidden': 'true' } });
 
 const $ = selector => document.querySelector(selector);
+
+const tableThemes = {
+  light: {
+    defaultStyle: { fontFamily: 'Public Sans, Segoe UI, Microsoft YaHei, sans-serif', fontSize: 12.5, color: '#3f4a53', bgColor: '#ffffff', borderColor: '#e8edf1', padding: [0, 14, 0, 14] },
+    headerStyle: { fontFamily: 'Public Sans, Segoe UI, Microsoft YaHei, sans-serif', fontSize: 11.5, fontWeight: 600, color: '#6b7785', bgColor: '#f6f8fa', borderColor: '#e4eaf0', padding: [0, 14, 0, 14] },
+    bodyStyle: { bgColor: '#ffffff', borderColor: '#f0f3f6' },
+    selectionStyle: { cellBgColor: 'rgba(35, 164, 105, 0.08)', cellBorderColor: '#9dd7b6' },
+    frameStyle: { borderColor: '#e4eaf0', borderLineWidth: 0 }
+  },
+  dark: {
+    defaultStyle: { fontFamily: 'Public Sans, Segoe UI, Microsoft YaHei, sans-serif', fontSize: 12.5, color: '#d6dee5', bgColor: '#18181b', borderColor: '#2d2d33', padding: [0, 14, 0, 14] },
+    headerStyle: { fontFamily: 'Public Sans, Segoe UI, Microsoft YaHei, sans-serif', fontSize: 11.5, fontWeight: 600, color: '#9aa6b2', bgColor: '#232327', borderColor: '#33333a', padding: [0, 14, 0, 14] },
+    bodyStyle: { bgColor: '#18181b', borderColor: '#27272c' },
+    selectionStyle: { cellBgColor: 'rgba(74, 222, 128, 0.10)', cellBorderColor: '#3f8f64' },
+    frameStyle: { borderColor: '#33333a', borderLineWidth: 0 }
+  }
+};
+
+function tableTextColors() {
+  return state.theme === 'dark'
+    ? { name: '#f1f5f9', muted: '#93a1af', ip: '#a6b4c2', source: '#7d8b99', link: '#4ade80', header: '#9aa6b2' }
+    : { name: '#242f3a', muted: '#637181', ip: '#5b6b7a', source: '#8896a3', link: '#15803d', header: '#334155' };
+}
+
+function latencyColor(display, isHeader = false) {
+  const dark = state.theme === 'dark';
+  if (isHeader) return dark ? '#9aa6b2' : '#334155';
+  if (display === '超时' || display === '失败' || display === '不支持' || display === '不可用') return dark ? '#fca5a5' : '#dc2626';
+  if (display === '不稳定') return dark ? '#fcd34d' : '#b45309';
+  if (display === '测速中') return dark ? '#7dd3fc' : '#0284c7';
+  if (display === '--') return dark ? '#71717a' : '#a1a1aa';
+  return dark ? '#4ade80' : '#15803d';
+}
+
+function applyTheme(theme, persist = true) {
+  state.theme = theme === 'dark' ? 'dark' : 'light';
+  document.documentElement.dataset.theme = state.theme;
+  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', state.theme === 'dark' ? '#18181b' : '#ffffff');
+  if (persist) {
+    try { localStorage.setItem('vpn-dashboard-theme', state.theme); } catch {}
+  }
+  const toggle = $('#themeToggle');
+  if (toggle) {
+    toggle.innerHTML = `<i data-lucide="${state.theme === 'dark' ? 'sun' : 'moon'}"></i>`;
+    createIcons({ icons, attrs: { 'stroke-width': 1.8, 'aria-hidden': 'true' } });
+  }
+  if (table) {
+    table.updateTheme(tableThemes[state.theme]);
+    table.setRecords(state.filtered, { sortState: { field: state.sortField, order: state.sortOrder } });
+  }
+}
+
+try {
+  const saved = localStorage.getItem('vpn-dashboard-theme');
+  if (saved === 'dark' || saved === 'light') state.theme = saved;
+  else if (window.matchMedia('(prefers-color-scheme: dark)').matches) state.theme = 'dark';
+} catch {}
+document.documentElement.dataset.theme = state.theme;
 
 async function request(path, options = {}) {
   const response = await fetch(path, options);
@@ -315,27 +451,22 @@ function vtableComparator(compare) {
 }
 
 const latencyStyle = displayField => ({ row, col, table: currentTable }) => {
-  if (row === 0) return '#334d4b';
+  if (row === 0) return tableTextColors().header;
   const record = currentTable.getCellOriginRecord(col, row);
-  const value = record?.[displayField];
-  if (value === '超时' || value === '失败' || value === '不支持' || value === '不可用') return '#bf7046';
-  if (value === '不稳定') return '#a4812d';
-  if (value === '测速中') return '#4a8b9a';
-  if (value === '--') return '#95a4a1';
-  return '#167a6a';
+  return latencyColor(record?.[displayField]);
 };
 
 const columns = [
-  { field: 'selected', title: '', width: 48, headerType: 'checkbox', cellType: 'checkbox', checked: ({ dataValue }) => Boolean(dataValue), disableColumnResize: true },
-  { field: 'name', title: '节点名称', width: 265, sort: vtableComparator(compareText), style: { fontWeight: 600, color: '#243d3a' } },
-  { field: 'protocol', title: '协议', width: 105, sort: vtableComparator(compareText), style: { color: '#506a65' } },
-  { field: 'location', title: '地点', width: 180, sort: vtableComparator(compareText) },
-  { field: 'ip', title: 'IP / 地址', width: 166, sort: vtableComparator(compareText), style: { fontFamily: 'Consolas, monospace', fontSize: 12, color: '#59716c' } },
-  { field: 'googleMs', title: 'Google', width: 111, sort: vtableComparator(compareLatency), fieldFormat: record => record.googleDisplay, style: { color: latencyStyle('googleDisplay'), fontWeight: 600 } },
-  { field: 'telegramMs', title: 'Telegram', width: 122, sort: vtableComparator(compareLatency), fieldFormat: record => record.telegramDisplay, style: { color: latencyStyle('telegramDisplay'), fontWeight: 600 } },
-  { field: 'cloudflareMs', title: 'Cloudflare', width: 130, sort: vtableComparator(compareLatency), fieldFormat: record => record.cloudflareDisplay, style: { color: latencyStyle('cloudflareDisplay'), fontWeight: 600 } },
-  { field: 'source', title: '来源文件', width: 180, sort: vtableComparator(compareText), style: { color: '#70847f', fontSize: 12 } },
-  { field: 'copyAction', title: '', width: 64, disableColumnResize: true, style: { color: '#0c8172', fontWeight: 600, textAlign: 'center', cursor: 'pointer' } }
+  { field: 'selected', title: '', width: 48, minWidth: 44, maxWidth: 52, headerType: 'checkbox', cellType: 'checkbox', checked: ({ dataValue }) => Boolean(dataValue), disableColumnResize: true },
+  { field: 'name', title: '节点名称', width: 265, minWidth: 160, sort: vtableComparator(compareText), style: { fontWeight: 600, color: () => tableTextColors().name } },
+  { field: 'protocol', title: '协议', width: 105, minWidth: 84, maxWidth: 130, sort: vtableComparator(compareText), style: { color: () => tableTextColors().muted } },
+  { field: 'location', title: '地点', width: 180, minWidth: 110, sort: vtableComparator(compareText), style: { color: () => tableTextColors().muted } },
+  { field: 'ip', title: 'IP / 地址', width: 166, minWidth: 120, sort: vtableComparator(compareText), style: { fontFamily: 'ui-monospace, SFMono-Regular, Consolas, monospace', fontSize: 12, color: () => tableTextColors().ip } },
+  { field: 'googleMs', title: 'Google', width: 111, minWidth: 92, maxWidth: 150, sort: vtableComparator(compareLatency), fieldFormat: record => record.googleDisplay, style: { color: latencyStyle('googleDisplay'), fontWeight: 600 } },
+  { field: 'telegramMs', title: 'Telegram', width: 122, minWidth: 100, maxWidth: 160, sort: vtableComparator(compareLatency), fieldFormat: record => record.telegramDisplay, style: { color: latencyStyle('telegramDisplay'), fontWeight: 600 } },
+  { field: 'cloudflareMs', title: 'Cloudflare', width: 130, minWidth: 106, maxWidth: 170, sort: vtableComparator(compareLatency), fieldFormat: record => record.cloudflareDisplay, style: { color: latencyStyle('cloudflareDisplay'), fontWeight: 600 } },
+  { field: 'source', title: '来源文件', width: 180, minWidth: 110, sort: vtableComparator(compareText), style: { color: () => tableTextColors().source, fontSize: 12 } },
+  { field: 'copyAction', title: '', width: 64, minWidth: 52, maxWidth: 72, disableColumnResize: true, style: { color: () => tableTextColors().link, fontWeight: 600, textAlign: 'center', cursor: 'pointer' } }
 ];
 
 function makeTable() {
@@ -343,7 +474,7 @@ function makeTable() {
     container: $('#tableHost'),
     columns,
     records: [],
-    widthMode: 'standard',
+    widthMode: 'adaptive',
     heightMode: 'standard',
     defaultRowHeight: 47,
     defaultHeaderRowHeight: 46,
@@ -351,13 +482,7 @@ function makeTable() {
     hover: { highlightMode: 'row' },
     select: { highlightMode: 'row', headerSelectMode: 'body' },
     sortState: { field: state.sortField, order: state.sortOrder },
-    theme: {
-      defaultStyle: { fontFamily: 'Arial, "Microsoft YaHei", sans-serif', fontSize: 13, color: '#344d48', bgColor: '#ffffff', borderColor: '#e8eeeb', padding: [0, 12, 0, 12] },
-      headerStyle: { fontFamily: 'Arial, "Microsoft YaHei", sans-serif', fontSize: 12, fontWeight: 600, color: '#637a74', bgColor: '#f7faf8', borderColor: '#e0e9e5', padding: [0, 12, 0, 12] },
-      bodyStyle: { bgColor: '#ffffff', borderColor: '#edf1ef' },
-      selectionStyle: { cellBgColor: 'rgba(10, 127, 111, 0.07)', cellBorderColor: '#a4d5c9' },
-      frameStyle: { borderColor: '#e0e9e5', borderLineWidth: 0 }
-    }
+    theme: tableThemes[state.theme]
   });
 
   table.on(VTable.TABLE_EVENT_TYPE.CHECKBOX_STATE_CHANGE, event => {
@@ -421,8 +546,45 @@ function isFullyFailed(node) {
 }
 
 function renderCleanupButton() {
-  const busy = state.loading || state.testing || state.refreshing || state.importing || Boolean(state.removingSubscription) || state.scope === 'all' && state.legacyLoading;
+  const busy = state.loading || state.testing || state.refreshing || state.importing || state.cleaning || Boolean(state.removingSubscription) || state.scope === 'all' && state.legacyLoading;
   $('#keepAvailable').disabled = busy || !state.filtered.some(isFullyFailed);
+}
+
+async function cleanupFailedNodes(showMessage = true) {
+  if (state.cleaning) return;
+  state.cleaning = true;
+  renderCleanupButton();
+  try {
+    const response = await request('/api/cleanup-failed', {
+      method: 'POST',
+      body: JSON.stringify({ scope: state.scope, allSitesRequired: true }),
+    });
+    const result = await response.json();
+    if (showMessage) showToast(result.message || '清理完成');
+    await loadNodes();
+    return result;
+  } catch (error) {
+    if (showMessage) showToast(error.message || '清理失败');
+  } finally {
+    state.cleaning = false;
+    renderCleanupButton();
+  }
+}
+
+async function loadSubscriptionUrl() {
+  try {
+    const result = await (await request('/api/subscription-url')).json();
+    state.subscriptionEnabled = Boolean(result.enabled);
+    state.subscriptionUrl = result.url || null;
+  } catch {
+    state.subscriptionEnabled = false;
+    state.subscriptionUrl = null;
+  }
+  const card = $('#subscriptionUrlCard');
+  card.hidden = !state.subscriptionEnabled;
+  $('#subscriptionUrlValue').textContent = state.subscriptionUrl || '';
+  $('#subscriptionUrlHint').textContent = state.subscriptionEnabled ? '可直接添加到 v2rayN 的订阅地址' : '设置 OPEN_SUBSCRIPTION_TOKEN 后可获取';
+  $('#copySubscriptionUrl').disabled = !state.subscriptionUrl;
 }
 
 function keepAvailableNodes() {
@@ -472,6 +634,8 @@ function renderSelection() {
   $('#selectionCount').textContent = `已选 ${count.toLocaleString('zh-CN')} 条`;
   $('#clearSelection').disabled = count === 0;
   $('#copySelected').disabled = !selectedNodes().some(node => node.link);
+  $('#exportSelected').disabled = count === 0 || state.exporting;
+  $('#exportDialogSummary').textContent = `已选 ${count.toLocaleString('zh-CN')} 条节点，将导出到可导入的订阅文件。`;
   $('#testSelected').disabled = count === 0 || state.testing || state.refreshing || state.importing || Boolean(state.removingSubscription) || state.status?.probeAvailable === false;
   $('#exportRange').querySelector('[value="selected"]').disabled = count === 0;
   if (!count && $('#exportRange').value === 'selected') $('#exportRange').value = 'filtered';
@@ -697,12 +861,13 @@ function downloadBlob(blob, filename) {
   setTimeout(() => URL.revokeObjectURL(url), 30_000);
 }
 
-async function exportNodes(format, copy = false) {
-  const selected = $('#exportRange').value === 'selected';
-  const nodes = selected ? selectedNodes() : state.filtered;
+async function exportNodes(format, copy = false, ids = null) {
+  const nodes = ids ? state.nodes.filter(node => ids.includes(node.id)) : $('#exportRange').value === 'selected' ? selectedNodes() : state.filtered;
   if (!nodes.length) return showToast('当前没有可导出的节点', true);
-  const button = $('#exportButton');
-  button.disabled = true;
+  state.exporting = true;
+  $('#exportButton').disabled = true;
+  $('#exportSelected').disabled = true;
+  $('#exportDialogConfirm').disabled = true;
   try {
     const response = await request('/api/export', {
       method: 'POST',
@@ -722,8 +887,22 @@ async function exportNodes(format, copy = false) {
   } catch (error) {
     showToast(`${copy ? '复制' : '导出'}失败：${error.message}`, true);
   } finally {
-    button.disabled = state.filtered.length === 0;
+    state.exporting = false;
+    $('#exportButton').disabled = state.filtered.length === 0;
+    $('#exportDialogConfirm').disabled = false;
+    renderSelection();
   }
+}
+
+function openExportDialog() {
+  if ($('#exportSelected').disabled) return;
+  closeExportMenu();
+  $('#exportDialog').hidden = false;
+  $('#exportDialogConfirm').focus();
+}
+
+function closeExportDialog() {
+  $('#exportDialog').hidden = true;
 }
 
 function updateSort() {
@@ -803,11 +982,37 @@ $('#clearSelection').addEventListener('click', () => {
   table.setRecords(state.filtered, { sortState: { field: state.sortField, order: state.sortOrder } });
   renderSelection();
 });
+$('#themeToggle').addEventListener('click', () => applyTheme(state.theme === 'dark' ? 'light' : 'dark'));
+$('#exportSelected').addEventListener('click', openExportDialog);
+$('#exportDialogClose').addEventListener('click', closeExportDialog);
+$('#exportDialogCancel').addEventListener('click', closeExportDialog);
+$('#exportDialog').addEventListener('click', event => {
+  if (event.target === $('#exportDialog')) closeExportDialog();
+});
+$('#exportDialogConfirm').addEventListener('click', async () => {
+  const format = document.querySelector('input[name="exportFormat"]:checked')?.value || 'links';
+  const ids = [...state.selectedIds];
+  closeExportDialog();
+  await exportNodes(format, false, ids);
+});
 $('#copySelected').addEventListener('click', () => copyLinks(selectedNodes()));
 $('#copyFiltered').addEventListener('click', () => copyLinks(state.filtered));
 $('#testSelected').addEventListener('click', () => runTest(selectedNodes()));
 $('#testFiltered').addEventListener('click', () => runTest(state.filtered));
 $('#keepAvailable').addEventListener('click', keepAvailableNodes);
+$('#autoCleanup').addEventListener('change', event => {
+  state.autoCleanup = event.target.checked;
+  localStorage.setItem('autoCleanup', state.autoCleanup ? '1' : '0');
+});
+$('#copySubscriptionUrl').addEventListener('click', async () => {
+  if (!state.subscriptionUrl) return;
+  try {
+    await navigator.clipboard.writeText(state.subscriptionUrl);
+    showToast('订阅地址已复制，可直接添加到 v2rayN');
+  } catch {
+    showToast('复制失败，请手动选择地址', true);
+  }
+});
 
 $('#subscriptionForm').addEventListener('submit', async event => {
   event.preventDefault();
@@ -923,12 +1128,17 @@ document.addEventListener('click', event => {
   if (!$('#exportWrap').contains(event.target)) closeExportMenu();
 });
 document.addEventListener('keydown', event => {
-  if (event.key === 'Escape') closeExportMenu();
+  if (event.key === 'Escape') {
+    closeExportMenu();
+    closeExportDialog();
+  }
 });
 
+applyTheme(state.theme, false);
 makeTable();
+$('#autoCleanup').checked = state.autoCleanup;
 applyFilters();
-Promise.all([loadNodes(), loadStatus(), loadNetwork()]);
+Promise.all([loadNodes(), loadStatus(), loadNetwork(), loadSubscriptionUrl()]);
 setInterval(async () => {
   if (pollBusy || document.visibilityState === 'hidden') return;
   pollBusy = true;
@@ -940,6 +1150,11 @@ setInterval(async () => {
     await loadStatus();
     if (scope !== state.scope) return;
     if (wasTesting || state.testing || wasRefreshing && !state.refreshing || (state.scope === 'all' && state.legacyLoading) || previousVersion !== state.status?.version) await loadNodes();
+    if (wasTesting && !state.testing && state.autoCleanup && !state.cleaning) {
+      void cleanupFailedNodes(false).then(result => {
+        if (result?.removed) showToast(`已自动清理 ${Number(result.removed).toLocaleString('zh-CN')} 条失败节点`);
+      });
+    }
     if (wasRefreshing && !state.refreshing) {
       if (scope === 'custom') await loadSubscriptions();
       showToast('订阅已刷新');

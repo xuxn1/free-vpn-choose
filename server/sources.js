@@ -227,6 +227,64 @@ class SourceStore {
     }
   }
 
+  isFullyFailed(node) {
+    return ['google', 'telegram', 'cloudflare'].every(target => {
+      const test = node.tests?.[target];
+      return test && ['failed', 'timeout', 'error', 'unstable', 'unsupported', 'unavailable'].includes(test.status);
+    });
+  }
+
+  async removeFailedNodes(scope = 'active') {
+    if (this.controller.signal.aborted) throw new Error('订阅服务已关闭');
+    if (this.refreshing || this.customRefreshing) throw new Error('请等待订阅刷新完成后再清理');
+    const sources = scope === 'custom' ? this.customSources : scope === 'all' ? new Map([...this.activeSources, ...this.legacySources]) : this.activeSources;
+    const removed = new Set();
+    for (const node of this.nodes(scope)) {
+      if (this.isFullyFailed(node)) removed.add(node.id);
+    }
+    if (!removed.size) return { removed: 0 };
+
+    const filterLinks = links => links.filter(link => {
+      const parsed = parseLink(link, 'cleanup', false);
+      return !parsed || !removed.has(parsed.id);
+    });
+    if (scope === 'custom') {
+      let changed = false;
+      const nextSources = new Map();
+      for (const [id, entry] of this.customSources) {
+        const nodes = entry.nodes.filter(node => !removed.has(node.id));
+        if (nodes.length !== entry.nodes.length) changed = true;
+        nextSources.set(id, { ...entry, nodes });
+      }
+      if (changed) {
+        await this.saveCustom(nextSources);
+        this.customSources = nextSources;
+      }
+    } else {
+      let activeChanged = false;
+      let legacyChanged = false;
+      for (const [file, links] of this.activeSources) {
+        const next = filterLinks(links);
+        if (next.length !== links.length) {
+          this.activeSources.set(file, next);
+          activeChanged = true;
+        }
+      }
+      if (scope === 'all') {
+        for (const [file, links] of this.legacySources) {
+          const next = filterLinks(links);
+          if (next.length !== links.length) {
+            this.legacySources.set(file, next);
+            legacyChanged = true;
+          }
+        }
+      }
+      if (activeChanged || legacyChanged) await this.saveCache();
+    }
+    this.rebuild();
+    return { removed: removed.size };
+  }
+
   close() {
     this.controller.abort();
     this.enrichmentGeneration += 1;

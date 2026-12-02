@@ -2,10 +2,45 @@ const path = require('node:path');
 const express = require('express');
 const compression = require('compression');
 const config = require('../config');
+const crypto = require('node:crypto');
 const { SourceStore } = require('./sources');
 const { ProbeManager } = require('./probe');
 const { exportClash } = require('./links');
 const { initializeNetwork, getNetworkStatus, setSelectedInterface } = require('./network');
+
+const EXPORT_FORMATS = new Set(['links', 'base64', 'clash']);
+const SUBSCRIPTION_FORMATS = new Set(['base64', 'links']);
+
+function tokensEqual(left, right) {
+  const a = Buffer.from(String(left), 'utf8');
+  const b = Buffer.from(String(right), 'utf8');
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+function buildExport(nodes, format) {
+  let content;
+  let filename;
+  let included;
+  let omitted;
+  if (format === 'links' || format === 'base64') {
+    const links = nodes.map(node => node.link).filter(Boolean);
+    if (!links.length) return { error: '所选节点没有可导出的链接，请选择 Clash YAML 格式' };
+    content = `${links.join('\n')}\n`;
+    if (format === 'base64') content = Buffer.from(content, 'utf8').toString('base64');
+    filename = format === 'links' ? 'v2rayn-links.txt' : 'v2rayn-subscription.txt';
+    included = links.length;
+    omitted = nodes.length - links.length;
+  } else if (format === 'clash') {
+    const result = exportClash(nodes);
+    content = result.content;
+    filename = 'mihomo.yaml';
+    included = result.included;
+    omitted = result.omitted;
+  } else {
+    return { error: '未知导出格式' };
+  }
+  return { content, filename, included, omitted };
+}
 
 async function startServer(options = {}) {
   const host = options.host ?? config.host;
@@ -128,28 +163,72 @@ async function startServer(options = {}) {
     const scope = ['all', 'custom'].includes(req.body?.scope) ? req.body.scope : 'active';
     const requested = Array.isArray(req.body?.ids) ? new Set(req.body.ids) : null;
     const nodes = store.nodes(scope).filter(node => !requested || requested.has(node.id));
-    let content;
-    let filename;
-    if (format === 'links' || format === 'base64') {
-      const links = nodes.map(node => node.link).filter(Boolean);
-      if (!links.length) return res.status(400).json({ error: '所选节点没有可导出的链接，请选择 Clash YAML 格式' });
-      content = `${links.join('\n')}\n`;
-      if (format === 'base64') content = Buffer.from(content, 'utf8').toString('base64');
-      filename = format === 'links' ? 'v2rayn-links.txt' : 'v2rayn-subscription.txt';
-      res.set('X-Export-Included', String(links.length));
-      res.set('X-Export-Omitted', String(nodes.length - links.length));
-    } else if (format === 'clash') {
-      const result = exportClash(nodes);
-      content = result.content;
-      filename = 'mihomo.yaml';
-      res.set('X-Export-Included', String(result.included));
-      res.set('X-Export-Omitted', String(result.omitted));
-    } else {
-      return res.status(400).json({ error: '未知导出格式' });
-    }
+    const result = buildExport(nodes, format);
+    if (result.error) return res.status(400).json({ error: result.error });
+    res.set('X-Export-Included', String(result.included));
+    res.set('X-Export-Omitted', String(result.omitted));
     res.set('Content-Type', format === 'clash' ? 'application/yaml; charset=utf-8' : 'text/plain; charset=utf-8');
-    res.set('Content-Disposition', `attachment; filename="${filename}"`);
-    res.send(content);
+    res.set('Content-Disposition', `attachment; filename="${result.filename}"`);
+    res.send(result.content);
+  });
+
+  function sendSubscription(req, res) {
+    if (!config.openSubscriptionToken) return res.sendStatus(404);
+    const queryToken = typeof req.query.token === 'string' ? req.query.token : '';
+    const pathToken = typeof req.params.token === 'string' ? req.params.token : '';
+    const supplied = [queryToken, pathToken].filter(Boolean);
+    const authorized = supplied.some(token => tokensEqual(token, config.openSubscriptionToken));
+    if (!authorized) return res.sendStatus(404);
+    const requested = req.query.format === undefined ? config.openSubscriptionFormat : req.query.format;
+    const format = typeof requested === 'string' ? requested : '';
+    if (!SUBSCRIPTION_FORMATS.has(format)) return res.status(400).json({ error: '订阅链接仅支持 base64 或 links 格式' });
+    const scope = ['all', 'custom'].includes(req.query.scope) ? req.query.scope : 'active';
+    if (!SUBSCRIPTION_FORMATS.has(format)) return res.status(400).json({ error: '订阅链接仅支持 base64 或 links 格式' });
+    const nodes = store.nodes(scope);
+    const result = buildExport(nodes, format);
+    if (result.error) return res.status(400).json({ error: result.error });
+    res.set('X-Export-Included', String(result.included));
+    res.set('X-Export-Omitted', String(result.omitted));
+    res.set('Content-Type', format === 'clash' ? 'application/yaml; charset=utf-8' : 'text/plain; charset=utf-8');
+    res.send(result.content);
+  }
+
+  app.get('/api/open/info', (req, res) => {
+    const enabled = Boolean(config.openSubscriptionToken);
+    const protocol = req.headers['x-forwarded-proto'] || req.protocol || 'http';
+    const host = req.get('host');
+    const endpoint = enabled && host ? `${protocol}://${host}/api/subscription/${encodeURIComponent(config.openSubscriptionToken)}` : null;
+    res.json({
+      enabled,
+      format: SUBSCRIPTION_FORMATS.has(config.openSubscriptionFormat) ? config.openSubscriptionFormat : 'base64',
+      formats: [...SUBSCRIPTION_FORMATS],
+      endpoint,
+    });
+  });
+
+  app.get('/api/subscription-url', (req, res) => {
+    const enabled = Boolean(config.openSubscriptionToken);
+    if (!enabled) return res.json({ enabled: false, url: null, message: '请设置 OPEN_SUBSCRIPTION_TOKEN 后重启服务' });
+    const protocol = req.headers['x-forwarded-proto'] || req.protocol || 'http';
+    const host = req.get('host');
+    res.json({
+      enabled: true,
+      url: `${protocol}://${host}/api/subscription/${encodeURIComponent(config.openSubscriptionToken)}`,
+      message: '可直接添加到 v2rayN 的订阅地址',
+    });
+  });
+
+  app.get('/api/open/subscription', sendSubscription);
+  app.get('/api/subscription/:token', sendSubscription);
+
+  app.post('/api/cleanup-failed', async (req, res) => {
+    try {
+      const scope = ['all', 'custom'].includes(req.body?.scope) ? req.body.scope : 'active';
+      const result = await store.removeFailedNodes(scope);
+      res.json({ message: result.removed ? `已删除 ${result.removed} 条失败节点` : '没有需要删除的失败节点', removed: result.removed });
+    } catch (error) {
+      res.status(error.status || 400).json({ error: error.message });
+    }
   });
 
   app.get('/api/internal/probe/:token', (req, res) => {
@@ -173,15 +252,16 @@ async function startServer(options = {}) {
     const listener = app.listen(port, host, () => resolve(listener));
     listener.once('error', reject);
   });
+  const actualPort = server.address()?.port ?? port;
   try {
-    probe = new ProbeManager(store, server.address().port);
+    probe = new ProbeManager(store, actualPort);
     await probe.initialize();
   } catch (error) {
     await new Promise(resolve => server.close(resolve));
     throw error;
   }
   const apiHost = host === '0.0.0.0' ? '127.0.0.1' : host === '::' ? '::1' : host;
-  const url = `http://${apiHost.includes(':') ? `[${apiHost}]` : apiHost}:${server.address().port}`;
+  const url = `http://${apiHost.includes(':') ? `[${apiHost}]` : apiHost}:${actualPort}`;
   void store.initialize();
   const refreshTimer = setInterval(() => {
     void store.refresh();

@@ -1,120 +1,184 @@
-<!DOCTYPE html>
-<html lang="zh-CN">
-<head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>鹈鹕骑自行车 - SVG动画</title>
-  <style>
-    body {
-      margin: 0;
-      background: #87CEEB; /* 天空蓝 */
-      overflow: hidden;
-    }
-    svg {
-      display: block;
-    }
+# Free VPN Choose
 
-    /* 轮子旋转 */
-    @keyframes wheelSpin {
-      from { transform: rotate(0deg); }
-      to { transform: rotate(360deg); }
-    }
+一个用于浏览公开订阅节点、批量测速、筛选并按需要导出的本地工具。项目提供 Web 界面，也可打包为 Electron 桌面应用。
 
-    /* 翅膀扇动 */
-    @keyframes flap {
-      0%, 100% { transform: rotate(-12deg); }
-      50% { transform: rotate(12deg); }
-    }
+## 功能特性
 
-    /* 整体前进 */
-    @keyframes ride {
-      from { transform: translateX(-300px); }
-      to { transform: translateX(calc(100vw + 300px)); }
-    }
+- 聚合公开订阅源，自动解析并去重节点。
+- 按国家、协议、关键字和来源筛选节点，支持排序、复制和批量选择。
+- 使用 Mihomo 核心对 Google / Telegram / Cloudflare 三个目标做延迟测试，支持快速测速和精确测速。
+- 测速后可自动清理三项均失败的节点，并持久化结果，避免保留大量不可用代理。
+- 支持导入自定义订阅：链接、Base64、Clash YAML 或本地文本内容。
+- 导出为原始链接、Base64 订阅或 Clash / Mihomo YAML；支持按当前筛选或选中节点导出。
+- 提供 v2rayN 可直接使用的订阅地址，通过 token 授权外部客户端拉取当前节点订阅。
+- 支持选择测速出口网卡（用于多网卡环境）。
+- 提供 Web 开发模式与 Electron 桌面构建。
 
-    .wheel-spin {
-      animation: wheelSpin 1.5s linear infinite;
-      transform-origin: center center;
-    }
+## 快速开始
 
-    .flap-wings {
-      animation: flap 0.4s ease-in-out infinite;
-      transform-origin: 30px 15px; /* 翅膀根部 */
-    }
+### 环境要求
 
-    .ride-group {
-      animation: ride 6s linear infinite;
-    }
-  </style>
-</head>
-<body>
-  <svg viewBox="0 0 800 400" xmlns="http://www.w3.org/2000/svg">
-    <!-- 地面线 -->
-    <line x1="0" y1="320" x2="800" y2="320" stroke="#4a3520" stroke-width="3"/>
-    <!-- 地面填充 -->
-    <rect x="0" y="320" width="800" height="80" fill="#228B22" opacity="0.6"/>
+- Node.js 20+
+- npm
+- 可选：Mihomo 可执行文件（测速功能需要；正常安装依赖后通常会自动解析平台核心）
 
-    <!-- 鹈鹕+自行车组 -->
-    <g class="ride-group">
-      <!-- 自行车后轮 -->
-      <g class="wheel-spin" transform="translate(240, 260)">
-        <circle cx="0" cy="0" r="40" fill="none" stroke="#333" stroke-width="4"/>
-        <!-- 辐条 -->
-        <line x1="0" y1="0" x2="35" y2="0" stroke="#666" stroke-width="2"/>
-        <line x1="0" y1="0" x2="-35" y2="0" stroke="#666" stroke-width="2"/>
-        <line x1="0" y1="0" x2="0" y2="35" stroke="#666" stroke-width="2"/>
-        <line x1="0" y1="0" x2="0" y2="-35" stroke="#666" stroke-width="2"/>
-        <circle cx="0" cy="0" r="5" fill="#333"/>
-      </g>
+### 安装依赖
 
-      <!-- 自行车前轮 -->
-      <g class="wheel-spin" transform="translate(340, 260)">
-        <circle cx="0" cy="0" r="40" fill="none" stroke="#333" stroke-width="4"/>
-        <line x1="0" y1="0" x2="35" y2="0" stroke="#666" stroke-width="2"/>
-        <line x1="0" y1="0" x2="-35" y2="0" stroke="#666" stroke-width="2"/>
-        <line x1="0" y1="0" x2="0" y2="35" stroke="#666" stroke-width="2"/>
-        <line x1="0" y1="0" x2="0" y2="-35" stroke="#666" stroke-width="2"/>
-        <circle cx="0" cy="0" r="5" fill="#333"/>
-      </g>
+```bash
+npm install
+```
 
-      <!-- 自行车车架 -->
-      <!-- 下管：从后轮轴到前轮轴 -->
-      <line x1="240" y1="260" x2="340" y2="260" stroke="#888" stroke-width="5"/>
-      <!-- 上管：从后轮轴上方到前轮轴上方 -->
-      <line x1="240" y1="260" x2="340" y2="200" stroke="#888" stroke-width="5"/>
-      <!-- 立管：后轮轴到座椅 -->
-      <line x1="240" y1="260" x2="230" y2="190" stroke="#888" stroke-width="5"/>
-      <!-- 座椅管延伸 -->
-      <line x1="230" y1="190" x2="210" y2="170" stroke="#888" stroke-width="4"/>
-      <!-- 座椅 -->
-      <rect x="195" y="160" width="30" height="10" rx="5" fill="#c00"/>
-      <!-- 前叉：前轮轴到车把 -->
-      <line x1="340" y1="260" x2="360" y2="200" stroke="#888" stroke-width="5"/>
-      <!-- 车把 -->
-      <line x1="355" y1="195" x2="375" y2="190" stroke="#888" stroke-width="4"/>
-      <line x1="355" y1="195" x2="345" y2="210" stroke="#888" stroke-width="4"/>
+### 开发模式
 
-      <!-- 踏板（绕中轴旋转，这里简化用矩形） -->
-      <g transform="translate(290, 260)">
-        <rect x="-5" y="-15" width="10" height="30" fill="#666"/>
-        <circle cx="0" cy="0" r="5" fill="#444"/>
-      </g>
+```bash
+npm run dev
+```
 
-      <!-- 鹈鹕身体 -->
-      <ellipse cx="220" cy="150" rx="35" ry="20" fill="#f0f0f0"/>
-      <!-- 鹈鹕头部 -->
-      <circle cx="260" cy="130" r="15" fill="#f0f0f0"/>
-      <!-- 尖嘴 -->
-      <polygon points="275,125 295,118 285,132" fill="#ffa500"/>
-      <!-- 眼睛 -->
-      <circle cx="266" cy="126" r="3" fill="#000"/>
-      <!-- 翅膀 -->
-      <g class="flap-wings" transform="translate(220, 150)">
-        <path d="M 0,0 Q -25,-15 -40,0 Q -25,15 0,0" fill="#e0e0e0"/>
-      </g>
-      <!-- 尾巴 -->
-      <polygon points="185,160 170,170 180,165" fill="#f0f0f0"/>
-    </g>
-  </svg>
-</body>
-</html>
+默认地址：
+
+- Web 页面：`http://127.0.0.1:5175/`
+- 后端 API：`http://127.0.0.1:3100/`
+
+开发模式下 Vite 页面会把 `/api` 请求转发到后端 API。端口被占用时可通过环境变量调整，见“配置说明”。
+
+### 生产/仅后端启动
+
+先构建前端：
+
+```bash
+npm run build
+npm start
+```
+
+此时 Express 会同时提供静态页面与 API，默认访问 `http://127.0.0.1:3100/`。
+
+### 桌面应用
+
+```bash
+npm run desktop        # 构建前端并启动 Electron 开发窗口
+npm run desktop:pack   # 构建到桌面应用目录
+npm run desktop:dist   # 构建 Windows 安装包
+npm run test:desktop   # 桌面启动冒烟测试
+```
+
+## 配置说明
+
+通过环境变量配置：
+
+| 变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `HOST` | `127.0.0.1` | 后端监听地址。设为 `0.0.0.0` 可局域网访问。 |
+| `PORT` | `3100` | 后端 API 端口。 |
+| `WEB_PORT` | `5175` | 开发模式 Vite 端口。 |
+| `CACHE_DIR` | 自动选择 | 订阅缓存目录。只读应用目录下运行时可显式指定可写目录。 |
+| `MIHOMO_PATH` | 自动解析 | Mihomo 可执行文件路径。用于测速核心。 |
+| `OPEN_SUBSCRIPTION_TOKEN` | 空 | 开放订阅接口 token。为空时接口禁用。 |
+| `OPEN_SUBSCRIPTION_FORMAT` | `base64` | 开放订阅接口默认格式，可选 `links`、`base64`、`clash`。 |
+
+示例：
+
+```bash
+# Windows PowerShell
+$env:OPEN_SUBSCRIPTION_TOKEN="my-secret-token"
+$env:OPEN_SUBSCRIPTION_FORMAT="base64"
+npm start
+```
+
+## 使用说明
+
+1. 打开页面后，节点会自动从内置公开订阅源加载；顶部状态区域可查看来源数、节点数和更新时间。
+2. 在筛选区按国家、协议或关键字缩小范围；点击表头可排序；点击行或复选框可选择节点。
+3. 点击“测试选中”或“测试筛选”启动测速。测速过程中可查看进度，也可停止。
+4. 点击“导出”菜单可选择导出范围（全部/筛选/选中）与格式（原始链接、Base64、Clash YAML），也可复制结果到剪贴板。
+5. 在“自定义订阅”区域可粘贴订阅链接或原始内容，添加后可独立刷新、测速、导出或删除。
+
+## API 接口
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| `GET` | `/api/status` | 获取刷新、测速、来源与节点统计状态。 |
+| `GET` | `/api/nodes?scope=active\|all\|custom` | 获取节点列表。 |
+| `POST` | `/api/refresh` | 刷新订阅。body 可传 `{ "scope": "custom" }` 刷新自定义订阅。 |
+| `GET` | `/api/subscriptions` | 获取自定义订阅列表。 |
+| `POST` | `/api/subscriptions` | 添加自定义订阅。body: `{ "input": "...", "name": "..." }`。 |
+| `DELETE` | `/api/subscriptions/:id` | 删除自定义订阅。 |
+| `POST` | `/api/test` | 开始测速。body: `{ "scope", "ids", "target", "mode" }`。 |
+| `POST` | `/api/test/stop` | 停止测速。 |
+| `GET` | `/api/network` | 获取测速网卡信息。 |
+| `POST` | `/api/network` | 设置测速出口网卡。body: `{ "interfaceName": "Ethernet" }`。 |
+| `POST` | `/api/export` | 导出节点。body: `{ "format", "scope", "ids" }`，返回纯文本或 YAML。 |
+| `POST` | `/api/cleanup-failed` | 从订阅源删除三项测速均失败的节点并持久化。body: `{ "scope" }`。 |
+| `GET` | `/api/subscription-url` | 获取当前可直接用于 v2rayN 的完整订阅地址。 |
+| `GET` | `/api/open/info` | 查询开放订阅接口是否启用及订阅地址。 |
+| `GET` | `/api/subscription/:token` | v2rayN 订阅地址，无需参数，返回 Base64 分享链接。 |
+
+### 开放订阅接口（v2rayN 订阅地址）
+
+设置 `OPEN_SUBSCRIPTION_TOKEN` 后启用；未启用或 token 错误时返回 404。页面顶部“v2rayN 订阅地址”卡片会显示完整地址，可一键复制后直接添加到 v2rayN，无需任何参数。
+
+```text
+GET http://127.0.0.1:3100/api/subscription/YOUR_TOKEN
+```
+
+该地址默认返回 Base64 编码的节点分享链接，v2rayN 通过“从网址导入订阅”即可使用。可用参数：
+
+- `format`：`base64`（默认）或 `links`；省略时使用 `OPEN_SUBSCRIPTION_FORMAT`。
+- `scope`：`active`（默认）、`all`、`custom`。
+
+兼容路径：`GET /api/open/subscription?token=YOUR_TOKEN`。
+
+示例：
+
+```bash
+curl "http://127.0.0.1:3100/api/subscription/my-secret-token"
+```
+
+### 自动清理失败节点
+
+页面操作栏提供“测速后自动清理失败”开关（开关状态保存在本地）。开启后，每次测速结束会自动删除三项测速目标（Google / Telegram / Cloudflare）均失败的节点，并把结果写回订阅缓存，刷新或重启后不会恢复。也可随时点击“保留可用”手动清理当前列表。
+
+对应 API：
+
+```bash
+curl -X POST "http://127.0.0.1:3100/api/cleanup-failed" \
+  -H "Content-Type: application/json" \
+  -d "{\"scope\":\"active\"}"
+```
+
+## 测试
+
+```bash
+npm test
+```
+
+该命令会运行：
+
+- `server/*.test.js`：后端与订阅解析测试。
+- `npm --prefix web test`：前端 Playwright 冒烟测试。
+
+前端单独测试：
+
+```bash
+npm --prefix web test
+```
+
+## 目录结构
+
+```text
+free-vpn-choose/
+├── assets/              # 图标资源
+├── desktop/             # Electron 入口
+├── scripts/             # 图标生成与桌面测试脚本
+├── server/              # Express API、订阅解析、测速、导出
+├── web/                 # Vite 前端页面与 Playwright 测试
+├── config.js            # 端口、缓存、开放订阅等配置
+├── electron-builder.yml # 桌面打包配置
+└── README.md
+```
+
+## 注意事项
+
+- 本项目只做公开节点聚合、筛选、测速与格式转换，不保证任何节点的可用性、隐私性或安全性。
+- 测速会把节点交给本地 Mihomo 核心访问测试目标；请确认你的网络环境与出口网卡选择符合预期。
+- 开放订阅接口应仅在可信网络或反向代理保护下启用，token 不应提交到公开仓库。
+- 使用第三方订阅和节点产生的风险由使用者自行承担。
