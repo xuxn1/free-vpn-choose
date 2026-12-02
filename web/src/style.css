@@ -132,6 +132,16 @@ a { color: inherit; }
 .subscription-url-actions { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1; justify-content: flex-end; }
 .subscription-url-actions code { display: block; max-width: 720px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 7px 10px; border: 1px solid var(--border); border-radius: 7px; background: var(--surface-muted); color: var(--text-muted); font: 11px/16px ui-monospace, SFMono-Regular, Consolas, monospace; }
 
+.pool-card { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin: 0 0 16px; padding: 14px 16px; flex-wrap: wrap; border-color: var(--primary); }
+.pool-info { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.pool-info > svg { width: 20px; height: 20px; color: var(--primary); flex: none; }
+.pool-info > div { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.pool-info strong { font-size: 13px; display: flex; align-items: center; gap: 8px; }
+.pool-info span { font-size: 11px; color: var(--text-muted); }
+.pool-badge { font-size: 10px; font-weight: 600; color: var(--primary-dark); background: var(--primary-soft); border-radius: 20px; padding: 2px 8px; }
+.pool-actions { display: flex; align-items: center; gap: 10px; }
+.pool-meta { font-size: 11px; color: var(--text-muted); white-space: nowrap; }
+
 .controls { padding: 0; }
 .controls-primary, .controls-secondary, .action-bar, .filter-group, .sort-group, .action-buttons, .selection-tools, .network-strip { display: flex; align-items: center; }
 .controls-primary { gap: 10px; padding: 14px 16px 0; }

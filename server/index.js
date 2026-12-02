@@ -46,7 +46,10 @@ async function startServer(options = {}) {
   const host = options.host ?? config.host;
   const port = options.port ?? config.port;
   const app = express();
-  const store = new SourceStore({ customCacheFile: options.customCacheFile });
+  const store = new SourceStore({
+    customCacheFile: options.customCacheFile,
+    poolCacheFile: options.poolCacheFile,
+  });
   let probe;
 
   app.use(compression());
@@ -66,6 +69,11 @@ async function startServer(options = {}) {
       customLastRefresh: store.customLastRefresh,
       customNodeCount: store.customNodes.length,
       customSourceCount: store.customSources.size,
+      vpnPoolEnabled: Boolean(config.vpnPoolUrl),
+      vpnPoolNodeCount: store.poolNodes.length,
+      vpnPoolLastRefresh: store.poolLastRefresh,
+      vpnPoolError: store.poolError,
+      vpnPoolRefreshing: store.poolRefreshing,
       legacyLoading: store.legacyLoading,
       legacyLoaded: store.legacyLoaded,
       lastRefresh: store.lastRefresh,
@@ -78,11 +86,11 @@ async function startServer(options = {}) {
   });
 
   app.get('/api/nodes', (req, res) => {
-    const scope = ['all', 'custom'].includes(req.query.scope) ? req.query.scope : 'active';
+    const scope = ['all', 'custom', 'pool'].includes(req.query.scope) ? req.query.scope : 'active';
     res.json({
       nodes: store.nodes(scope),
-      updatedAt: scope === 'custom' ? store.customLastRefresh : store.lastRefresh,
-      sourceCount: scope === 'custom' ? store.customSources.size : scope === 'all' ? store.sourceCount : store.activeSources.size,
+      updatedAt: scope === 'custom' ? store.customLastRefresh : scope === 'pool' ? store.poolLastRefresh : store.lastRefresh,
+      sourceCount: scope === 'custom' ? store.customSources.size : scope === 'pool' ? (store.poolNodes.length ? 1 : 0) : scope === 'all' ? store.sourceCount : store.activeSources.size,
       legacyLoading: store.legacyLoading,
       legacyLoaded: store.legacyLoaded,
       version: store.version,
@@ -126,8 +134,9 @@ async function startServer(options = {}) {
   });
 
   app.post('/api/test', (req, res) => {
-    const scope = ['all', 'custom'].includes(req.body?.scope) ? req.body.scope : 'active';
+    const scope = ['all', 'custom', 'pool'].includes(req.body?.scope) ? req.body.scope : 'active';
     if (scope === 'custom' && store.customRefreshing) return res.status(409).json({ error: '正在更新自定义订阅，请稍后测速' });
+    if (scope === 'pool' && store.poolRefreshing) return res.status(409).json({ error: '正在更新 VPN 池，请稍后测速' });
     const requested = Array.isArray(req.body?.ids) ? new Set(req.body.ids) : null;
     const nodes = store.nodes(scope).filter(node => !requested || requested.has(node.id));
     try {
@@ -160,7 +169,7 @@ async function startServer(options = {}) {
 
   app.post('/api/export', (req, res) => {
     const format = req.body?.format || 'links';
-    const scope = ['all', 'custom'].includes(req.body?.scope) ? req.body.scope : 'active';
+    const scope = ['all', 'custom', 'pool'].includes(req.body?.scope) ? req.body.scope : 'active';
     const requested = Array.isArray(req.body?.ids) ? new Set(req.body.ids) : null;
     const nodes = store.nodes(scope).filter(node => !requested || requested.has(node.id));
     const result = buildExport(nodes, format);
@@ -182,8 +191,7 @@ async function startServer(options = {}) {
     const requested = req.query.format === undefined ? config.openSubscriptionFormat : req.query.format;
     const format = typeof requested === 'string' ? requested : '';
     if (!SUBSCRIPTION_FORMATS.has(format)) return res.status(400).json({ error: '订阅链接仅支持 base64 或 links 格式' });
-    const scope = ['all', 'custom'].includes(req.query.scope) ? req.query.scope : 'active';
-    if (!SUBSCRIPTION_FORMATS.has(format)) return res.status(400).json({ error: '订阅链接仅支持 base64 或 links 格式' });
+    const scope = ['all', 'custom', 'pool'].includes(req.query.scope) ? req.query.scope : 'active';
     const nodes = store.nodes(scope);
     const result = buildExport(nodes, format);
     if (result.error) return res.status(400).json({ error: result.error });
@@ -221,9 +229,22 @@ async function startServer(options = {}) {
   app.get('/api/open/subscription', sendSubscription);
   app.get('/api/subscription/:token', sendSubscription);
 
+  app.get('/api/pool/status', (req, res) => {
+    res.json(store.poolStatus());
+  });
+
+  app.post('/api/pool/refresh', async (req, res) => {
+    try {
+      await store.refreshPool();
+      res.json({ message: 'VPN 池已更新', count: store.poolNodes.length, lastRefresh: store.poolLastRefresh });
+    } catch (error) {
+      res.status(error.status || 400).json({ error: error.message });
+    }
+  });
+
   app.post('/api/cleanup-failed', async (req, res) => {
     try {
-      const scope = ['all', 'custom'].includes(req.body?.scope) ? req.body.scope : 'active';
+      const scope = ['all', 'custom', 'pool'].includes(req.body?.scope) ? req.body.scope : 'active';
       const result = await store.removeFailedNodes(scope);
       res.json({ message: result.removed ? `已删除 ${result.removed} 条失败节点` : '没有需要删除的失败节点', removed: result.removed });
     } catch (error) {
@@ -247,6 +268,7 @@ async function startServer(options = {}) {
   });
 
   await store.initializeCustom();
+  if (config.vpnPoolUrl && !options.disableVpnPool) await store.initializePool();
   await initializeNetwork();
   const server = await new Promise((resolve, reject) => {
     const listener = app.listen(port, host, () => resolve(listener));
@@ -268,6 +290,51 @@ async function startServer(options = {}) {
     if (store.customSources.size && !probe.testing) void store.refreshCustom();
   }, 5 * 60 * 1000);
   refreshTimer.unref();
+
+  // VPN 池闭环：定时拉取最新节点 -> 快速检测 -> 删除全失败节点，只保留可用节点。
+  let lastPoolCheck = 0;
+  let poolChecking = false;
+  const poolEnabled = config.vpnPoolUrl && !options.disableVpnPool;
+  if (poolEnabled && config.vpnPoolAutoClean) {
+    probe.onComplete = async () => {
+      if (!poolChecking) return;
+      poolChecking = false;
+      try {
+        const result = await store.removeFailedNodes('pool');
+        if (result.removed) console.log(`[VPN 池] 已清理 ${result.removed} 条不可用节点`);
+      } catch (error) {
+        console.error(`[VPN 池] 清理失败：${error.message}`);
+      }
+    };
+  }
+  const runPoolCheck = async () => {
+    if (poolChecking || probe.testing) return;
+    poolChecking = true;
+    try {
+      await store.refreshPool();
+      const nodes = store.poolNodes;
+      if (nodes.length) {
+        probe.start(nodes, 'all', 'quick');
+      } else {
+        poolChecking = false;
+      }
+    } catch (error) {
+      poolChecking = false;
+      console.error(`[VPN 池] 检测失败：${error.message}`);
+    }
+  };
+  const poolTimer = poolEnabled ? setInterval(() => {
+    if (Date.now() - lastPoolCheck < config.vpnPoolCheckIntervalMs) return;
+    lastPoolCheck = Date.now();
+    void runPoolCheck();
+  }, 60 * 1000) : null;
+  poolTimer?.unref();
+  // 启动时延迟执行一次，避免和首次订阅拉取竞争。
+  const initialPoolTimer = poolEnabled ? setTimeout(() => {
+    lastPoolCheck = Date.now();
+    void runPoolCheck();
+  }, 20 * 1000) : null;
+  initialPoolTimer?.unref();
   let closing;
   return {
     server,
@@ -275,6 +342,9 @@ async function startServer(options = {}) {
     close() {
       if (!closing) {
         clearInterval(refreshTimer);
+        if (poolTimer) clearInterval(poolTimer);
+        if (initialPoolTimer) clearTimeout(initialPoolTimer);
+        probe.onComplete = null;
         store.close();
         closing = Promise.all([
           probe.close(),

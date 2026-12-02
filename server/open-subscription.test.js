@@ -25,7 +25,7 @@ async function withServer(options, callback) {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'open-subscription-test-'));
   let instance;
   try {
-    instance = await freshStartServer()({ host: '127.0.0.1', port: 0, customCacheFile: path.join(directory, 'subscriptions.json'), ...options });
+    instance = await freshStartServer()({ host: '127.0.0.1', port: 0, customCacheFile: path.join(directory, 'subscriptions.json'), disableVpnPool: true, ...options });
     return await callback(instance);
   } finally {
     await instance?.close();

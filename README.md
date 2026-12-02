@@ -73,7 +73,11 @@ npm run test:desktop   # 桌面启动冒烟测试
 | `CACHE_DIR` | 自动选择 | 订阅缓存目录。只读应用目录下运行时可显式指定可写目录。 |
 | `MIHOMO_PATH` | 自动解析 | Mihomo 可执行文件路径。用于测速核心。 |
 | `OPEN_SUBSCRIPTION_TOKEN` | 空 | 开放订阅接口 token。为空时接口禁用。 |
-| `OPEN_SUBSCRIPTION_FORMAT` | `base64` | 开放订阅接口默认格式，可选 `links`、`base64`、`clash`。 |
+| `OPEN_SUBSCRIPTION_FORMAT` | `base64` | 开放订阅接口默认格式。 |
+| `VPN_POOL_URL` | v2rayshare 订阅 | VPN 池订阅地址。设为 `0`/`off`/空可禁用。 |
+| `VPN_POOL_NAME` | `VPN 池` | VPN 池显示名称。 |
+| `VPN_POOL_CHECK_INTERVAL_MS` | `600000` | VPN 池定时检测间隔（毫秒，默认 10 分钟）。 |
+| `VPN_POOL_AUTO_CLEAN` | `1` | 设为 `0` 关闭 VPN 池测速后自动清理。 |
 
 示例：
 
@@ -143,6 +147,24 @@ curl "http://127.0.0.1:3100/api/subscription/my-secret-token"
 curl -X POST "http://127.0.0.1:3100/api/cleanup-failed" \
   -H "Content-Type: application/json" \
   -d "{\"scope\":\"active\"}"
+```
+
+### VPN 池
+
+VPN 池是一个独立维护的节点池，默认订阅 `https://static.v2rayshare.net/2026/09/20260926.txt`，通过页面顶部的“VPN 池”卡片和筛选栏中的“VPN 池”标签独立查看。它采用闭环维护策略：
+
+1. **导入时清洗**：拉取订阅后统一解码（Base64 / 链接 / Clash YAML）、校验协议与端口、按节点身份去重，只保留格式合法且唯一的节点。
+2. **定时检测**：按 `VPN_POOL_CHECK_INTERVAL_MS`（默认 10 分钟）拉取最新订阅，并对池内节点执行快速测速（Google / Telegram / Cloudflare）。
+3. **失败清理**：测速结束后自动删除三项均失败的节点，结果写入独立缓存，刷新或重启不会恢复；新订阅中补充进来的节点会继续进入下一轮检测。
+
+最终池内只保留检测可用的代理。也可在 VPN 池卡片点击“更新池”手动拉取最新订阅。
+
+对应 API：
+
+```bash
+curl http://127.0.0.1:3100/api/pool/status   # 查看池状态
+curl -X POST http://127.0.0.1:3100/api/pool/refresh  # 手动更新池
+curl "http://127.0.0.1:3100/api/nodes?scope=pool"    # 获取池内节点
 ```
 
 ## 测试

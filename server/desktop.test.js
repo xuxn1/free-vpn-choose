@@ -13,7 +13,7 @@ test('desktop server binds a free port and closes idempotently', async () => {
   const { startServer } = require('./index');
   let desktop;
   try {
-    desktop = await startServer({ host: '127.0.0.1', port: 0 });
+    desktop = await startServer({ host: '127.0.0.1', port: 0, disableVpnPool: true });
     assert.notEqual(desktop.server.address().port, 0);
     assert.equal(new URL(desktop.url).port, String(desktop.server.address().port));
     const response = await fetch(`${desktop.url}/api/status`);

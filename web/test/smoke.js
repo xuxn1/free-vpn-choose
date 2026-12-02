@@ -16,6 +16,7 @@ let page;
 const apiCalls = [];
 const errors = [];
 const customNode = { id: 'private-node', name: '我的香港节点', protocol: 'vless', host: '198.51.100.10', port: 443, country: 'HK', source: '私人订阅', link: 'vless://private@198.51.100.10:443#HK', tests: {} };
+const poolNode = { id: 'pool-node', name: 'VPN 池节点', protocol: 'vless', host: 'pool.example.com', port: 443, country: 'US', source: 'VPN 池', link: 'vless://pool@pool.example.com:443#Pool', tests: { google: { latency: 50, status: 'ok' } } };
 let subscriptions = [];
 let customRefreshPolls = 0;
 
@@ -146,8 +147,10 @@ try {
       customRefreshPolls = 2;
       body = { message: '已开始刷新自定义订阅' };
     } else if (path === '/api/nodes') {
-      const custom = url.searchParams.get('scope') === 'custom';
-      body = { nodes: custom ? subscriptions.length ? [customNode] : [] : nodes, updatedAt: new Date().toISOString(), sourceCount: custom ? subscriptions.length : 3 };
+      const scope = url.searchParams.get('scope');
+      const custom = scope === 'custom';
+      const pool = scope === 'pool';
+      body = { nodes: pool ? [poolNode] : custom ? subscriptions.length ? [customNode] : [] : nodes, updatedAt: new Date().toISOString(), sourceCount: pool ? 1 : custom ? subscriptions.length : 3 };
     } else if (path === '/api/status') body = { probeAvailable: true, testing: false, progress: { done: 0, total: 0 }, sourceError: null, customRefreshing: customRefreshPolls-- > 0, customSourceError: null, customNodeCount: subscriptions.length, customSourceCount: subscriptions.length };
     else if (path === '/api/network') body = { interfaces: [{ name: 'Ethernet', address: '192.0.2.5', internal: false }], selectedInterface: requestBody?.interfaceName || null, directIp: '203.0.113.8' };
     else if (path === '/api/export') {
@@ -155,6 +158,10 @@ try {
       return;
     } else if (path === '/api/subscription-url') {
       body = { enabled: true, url: 'http://127.0.0.1:3100/api/subscription/test-token', message: '可直接添加到 v2rayN 的订阅地址' };
+    } else if (path === '/api/pool/status') {
+      body = { enabled: true, url: 'https://static.v2rayshare.net/2026/09/20260926.txt', name: 'VPN 池', nodeCount: 1, lastRefresh: new Date().toISOString(), error: null, refreshing: false, autoClean: true, checkIntervalMs: 600000 };
+    } else if (path === '/api/pool/refresh') {
+      body = { message: 'VPN 池已更新', count: 1, lastRefresh: new Date().toISOString() };
     } else if (path === '/api/cleanup-failed') {
       body = { message: '已删除 2 条失败节点', removed: 2 };
     } else body = { message: '已开始测速' };
@@ -175,6 +182,17 @@ try {
   assert.equal(await page.evaluate(() => localStorage.getItem('autoCleanup')), '1');
   await page.locator('#autoCleanup').uncheck();
   assert.equal(await page.evaluate(() => localStorage.getItem('autoCleanup')), '0');
+
+  await page.locator('#poolCard:not([hidden])').waitFor();
+  assert.match(await page.locator('#poolBadge').textContent(), /自动维护/);
+  await page.locator('[data-scope="pool"]').click();
+  await page.waitForFunction(() => document.querySelector('#metricTotal').textContent === '1');
+  assert.equal(await page.locator('#tableCount').textContent(), '1 条');
+  assert.equal(await page.locator('#metricSources').textContent(), '1');
+  await page.locator('#poolRefresh').click();
+  await page.waitForFunction(() => document.querySelector('#toast').textContent.includes('VPN 池已更新'));
+  await page.locator('[data-scope="active"]').click();
+  await page.waitForFunction(() => document.querySelector('#metricTotal').textContent === '3');
 
   await page.locator('#searchInput').fill('东京');
   await page.waitForFunction(() => document.querySelector('#tableCount').textContent.startsWith('1 条'));

@@ -84,6 +84,7 @@ class ProbeManager {
     this.runPromise = null;
     this.abortController = null;
     this.closed = false;
+    this.onComplete = null;
   }
 
   async initialize() {
@@ -133,6 +134,7 @@ class ProbeManager {
     }).finally(() => {
       this.testing = false;
       this.feed = null;
+      if (this.onComplete) this.onComplete({ nodes, targets, error: this.error });
     });
   }
 

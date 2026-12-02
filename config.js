@@ -16,4 +16,21 @@ const cacheDir = process.env.CACHE_DIR;
 const openSubscriptionToken = process.env.OPEN_SUBSCRIPTION_TOKEN || '';
 const openSubscriptionFormat = process.env.OPEN_SUBSCRIPTION_FORMAT || 'base64';
 
-module.exports = { host, port, webPort, apiUrl, cacheDir, openSubscriptionToken, openSubscriptionFormat };
+// 内置 VPN 池订阅：持续维护的精选节点，独立成池、定时检测、只保留可用节点。
+function readVpnPoolUrl() {
+  const raw = process.env.VPN_POOL_URL;
+  if (raw === undefined) return 'https://static.v2rayshare.net/2026/09/20260926.txt';
+  const value = raw.trim();
+  if (!value || value === '0' || value.toLowerCase() === 'none' || value.toLowerCase() === 'off') return '';
+  return value;
+}
+const vpnPoolUrl = readVpnPoolUrl();
+const vpnPoolName = process.env.VPN_POOL_NAME || 'VPN 池';
+const vpnPoolCheckIntervalMs = Number(process.env.VPN_POOL_CHECK_INTERVAL_MS || 10 * 60 * 1000);
+const vpnPoolAutoClean = process.env.VPN_POOL_AUTO_CLEAN !== '0';
+
+module.exports = {
+  host, port, webPort, apiUrl, cacheDir,
+  openSubscriptionToken, openSubscriptionFormat,
+  vpnPoolUrl, vpnPoolName, vpnPoolCheckIntervalMs, vpnPoolAutoClean,
+};

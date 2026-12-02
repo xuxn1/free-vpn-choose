@@ -4,3 +4,10 @@ release/
 .cache/
 .env
 *.log
+
+# 本地临时文件 / 外部仓库副本
+repo-main/
+tlsprobe.ps1
+/page-preview*.png
+/pool-preview.png
+/verify-pool.png

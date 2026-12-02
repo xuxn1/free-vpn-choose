@@ -4,7 +4,8 @@ const dns = require('node:dns').promises;
 const net = require('node:net');
 const crypto = require('node:crypto');
 const geoip = require('geoip-lite');
-const { cacheDir } = require('../config');
+const config = require('../config');
+const { cacheDir } = config;
 const { parseLink } = require('./links');
 const { parseSubscription, MAX_SUBSCRIPTION_BYTES } = require('./subscriptions');
 
@@ -12,6 +13,7 @@ const SOURCE_BASE = process.env.SOURCE_BASE_URL || 'https://raw.githubuserconten
 const PAGES_BASE = 'https://hidashimora.github.io/free-vpn-anti-rkn/configs/';
 const CDN_BASE = 'https://cdn.jsdelivr.net/gh/Hidashimora/free-vpn-anti-rkn@main/configs/';
 const CACHE_FILE = path.resolve(cacheDir || path.join(__dirname, '..', '.cache'), 'sources.json');
+const POOL_CACHE_FILE = path.resolve(cacheDir || path.join(__dirname, '..', '.cache'), 'vpn-pool.json');
 const PROTOCOL_LINE = /^(?:vless|vmess|trojan|ss|hy2|hysteria2):\/\//i;
 
 const activeFiles = [];
@@ -86,6 +88,86 @@ class SourceStore {
     this.customLastRefresh = null;
     this.customSourceError = null;
     this.customCacheFile = options.customCacheFile || path.join(path.dirname(CACHE_FILE), 'subscriptions.json');
+    // VPN 池：单独维护的精选节点，定时检测后只保留可用节点。
+    this.poolNodes = [];
+    this.poolNodeById = new Map();
+    this.poolLastRefresh = null;
+    this.poolRefreshing = false;
+    this.poolError = null;
+    this.poolCacheFile = options.poolCacheFile || POOL_CACHE_FILE;
+  }
+
+  async initializePool() {
+    try {
+      const cache = JSON.parse(await fs.readFile(this.poolCacheFile, 'utf8'));
+      const entries = Array.isArray(cache.nodes) ? cache.nodes : [];
+      this.rebuildPool(entries, false);
+      this.poolLastRefresh = cache.lastRefresh || null;
+    } catch (error) {
+      if (error.code !== 'ENOENT') this.poolError = 'VPN 池缓存读取失败，将重新获取';
+    }
+    if (!this.controller.signal.aborted && config.vpnPoolUrl) void this.refreshPool();
+  }
+
+  rebuildPool(definitions = [], save = true) {
+    const previous = this.poolNodeById;
+    const pool = new Map();
+    for (const definition of definitions) {
+      if (!definition?.id || !definition.host) continue;
+      const node = { ...definition };
+      const old = previous.get(node.id) || this.nodeById.get(node.id);
+      node.tests = old?.tests || { google: null, telegram: null, cloudflare: null };
+      node.ip = old?.ip || node.ip;
+      node.country = old?.country || node.country;
+      node.city = old?.city || node.city;
+      node.source = config.vpnPoolName;
+      node.sources = [config.vpnPoolName];
+      pool.set(node.id, node);
+    }
+    this.poolNodes = [...pool.values()];
+    this.poolNodeById = pool;
+    // 同步到统一索引，测速时 setResult 才能按 id 写回结果。
+    for (const [id, node] of pool) {
+      if (!this.nodeById.has(id)) this.nodeById.set(id, node);
+    }
+    this.version += 1;
+    if (save) void this.savePool();
+  }
+
+  async savePool() {
+    try {
+      await fs.mkdir(path.dirname(this.poolCacheFile), { recursive: true });
+      const tmp = `${this.poolCacheFile}.${process.pid}.tmp`;
+      await fs.writeFile(tmp, JSON.stringify({ nodes: this.poolNodes, lastRefresh: this.poolLastRefresh }), { mode: 0o600 });
+      await fs.rename(tmp, this.poolCacheFile);
+    } catch (error) {
+      this.poolError = `VPN 池保存失败：${error.message}`;
+    }
+  }
+
+  async refreshPool() {
+    if (this.poolRefreshing || this.controller.signal.aborted || !config.vpnPoolUrl) return;
+    this.poolRefreshing = true;
+    try {
+      const text = await fetchText(config.vpnPoolUrl, 20000, this.controller.signal);
+      if (this.controller.signal.aborted) return;
+      // 导入时清洗：parseSubscription 会解码 Base64/纯链接/Clash、校验协议与端口、按 id 去重。
+      const fresh = parseSubscription(text, config.vpnPoolName);
+      const previous = this.poolNodeById;
+      // 与现有池合并：新节点带上旧节点已有的测速结果，实现“检测过的保留状态”。
+      const merged = fresh.map(node => {
+        const old = previous.get(node.id);
+        return old ? { ...node, tests: old.tests, ip: old.ip, country: old.country, city: old.city } : node;
+      });
+      this.rebuildPool(merged, false);
+      this.poolLastRefresh = new Date().toISOString();
+      this.poolError = null;
+      await this.savePool();
+    } catch (error) {
+      if (!this.controller.signal.aborted) this.poolError = error.message;
+    } finally {
+      this.poolRefreshing = false;
+    }
   }
 
   async initializeCustom() {
@@ -108,6 +190,20 @@ class SourceStore {
     return [...this.customSources.values()].map(({ id, name, url, nodes, lastRefresh, error }) => ({
       id, name, url: url || null, nodeCount: nodes.length, lastRefresh, error: error || null,
     }));
+  }
+
+  poolStatus() {
+    return {
+      enabled: Boolean(config.vpnPoolUrl),
+      url: config.vpnPoolUrl || null,
+      name: config.vpnPoolName,
+      nodeCount: this.poolNodes.length,
+      lastRefresh: this.poolLastRefresh,
+      error: this.poolError,
+      refreshing: this.poolRefreshing,
+      autoClean: config.vpnPoolAutoClean,
+      checkIntervalMs: config.vpnPoolCheckIntervalMs,
+    };
   }
 
   updateCustomError() {
@@ -236,8 +332,19 @@ class SourceStore {
 
   async removeFailedNodes(scope = 'active') {
     if (this.controller.signal.aborted) throw new Error('订阅服务已关闭');
+    if (scope === 'pool') {
+      // 池清理只关心池自身是否正在刷新，避免被主订阅刷新误挡。
+      if (this.poolRefreshing) throw new Error('请等待 VPN 池刷新完成后再清理');
+      const removedPool = new Set();
+      for (const node of this.poolNodes) if (this.isFullyFailed(node)) removedPool.add(node.id);
+      if (!removedPool.size) return { removed: 0 };
+      const kept = this.poolNodes.filter(node => !removedPool.has(node.id));
+      this.rebuildPool(kept, false);
+      await this.savePool();
+      return { removed: removedPool.size };
+    }
+
     if (this.refreshing || this.customRefreshing) throw new Error('请等待订阅刷新完成后再清理');
-    const sources = scope === 'custom' ? this.customSources : scope === 'all' ? new Map([...this.activeSources, ...this.legacySources]) : this.activeSources;
     const removed = new Set();
     for (const node of this.nodes(scope)) {
       if (this.isFullyFailed(node)) removed.add(node.id);
@@ -442,6 +549,7 @@ class SourceStore {
     this.customNodes = [...custom.values()];
     const combined = new Map(all);
     for (const [id, node] of custom) if (!combined.has(id)) combined.set(id, node);
+    for (const [id, node] of this.poolNodeById) if (!combined.has(id)) combined.set(id, node);
     this.nodeById = combined;
     this.sourceCount = this.activeSources.size + this.legacySources.size;
     this.version += 1;
@@ -491,6 +599,7 @@ class SourceStore {
   }
 
   nodes(scope = 'active') {
+    if (scope === 'pool') return this.poolNodes;
     if (scope === 'custom') return this.customNodes;
     if (scope === 'all' && !this.legacyLoaded && !this.legacyLoading) void this.loadLegacy();
     return scope === 'all' ? this.allNodes : this.activeNodes;

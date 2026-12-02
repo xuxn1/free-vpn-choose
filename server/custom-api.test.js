@@ -25,7 +25,7 @@ test('custom subscription API scopes nodes, tests all three sites, exports and r
   };
   let instance;
   try {
-    instance = await startServer({ host: '127.0.0.1', port: 0, customCacheFile: path.join(directory, 'subscriptions.json') });
+    instance = await startServer({ host: '127.0.0.1', port: 0, customCacheFile: path.join(directory, 'subscriptions.json'), disableVpnPool: true });
     const api = async (endpoint, method = 'GET', body) => {
       const response = await fetch(`${instance.url}${endpoint}`, { method, headers: { 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
       return { status: response.status, data: await response.json() };

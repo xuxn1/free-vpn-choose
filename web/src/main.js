@@ -67,7 +67,7 @@ const state = {
   nodes: [],
   filtered: [],
   selectedIds: new Set(),
-  removedNodeIds: { active: new Set(), all: new Set(), custom: new Set() },
+  removedNodeIds: { active: new Set(), all: new Set(), custom: new Set(), pool: new Set() },
   scope: 'active',
   query: '',
   protocol: 'all',
@@ -94,7 +94,8 @@ const state = {
   subscriptionUrl: null,
   subscriptionEnabled: false,
   autoCleanup: localStorage.getItem('autoCleanup') === '1',
-  cleaning: false
+  cleaning: false,
+  poolStatus: null
 };
 
 let table;
@@ -163,10 +164,25 @@ document.querySelector('#app').innerHTML = `
           </div>
         </section>
 
+        <section class="pool-card card" id="poolCard" aria-label="VPN 池" hidden>
+          <div class="pool-info">
+            <i data-lucide="shield-check" aria-hidden="true"></i>
+            <div>
+              <strong>VPN 池 <span class="pool-badge" id="poolBadge">自动维护</span></strong>
+              <span id="poolSummary">导入时清洗去重，定时检测后自动删除不可用节点，只保留可用代理。</span>
+            </div>
+          </div>
+          <div class="pool-actions">
+            <span class="pool-meta" id="poolMeta">--</span>
+            <button class="button button-quiet" type="button" id="poolRefresh" title="重新拉取 VPN 池订阅"><i data-lucide="refresh-cw"></i><span>更新池</span></button>
+          </div>
+        </section>
+
         <section class="controls card" id="controls" aria-label="节点筛选和操作">
       <div class="controls-primary">
         <div class="segmented" role="group" aria-label="订阅范围">
           <button class="segment active" type="button" data-scope="active" aria-pressed="true">当前订阅</button>
+          <button class="segment" type="button" data-scope="pool" aria-pressed="false">VPN 池</button>
           <button class="segment" type="button" data-scope="all" aria-pressed="false">包含历史文件</button>
           <button class="segment" type="button" data-scope="custom" aria-pressed="false">自定义订阅</button>
         </div>
@@ -587,6 +603,29 @@ async function loadSubscriptionUrl() {
   $('#copySubscriptionUrl').disabled = !state.subscriptionUrl;
 }
 
+async function loadPoolStatus() {
+  try {
+    state.poolStatus = await (await request('/api/pool/status')).json();
+  } catch {
+    state.poolStatus = null;
+  }
+  renderPoolStatus();
+}
+
+function renderPoolStatus() {
+  const pool = state.poolStatus;
+  const card = $('#poolCard');
+  card.hidden = !pool?.enabled;
+  if (!pool?.enabled) return;
+  const interval = pool.checkIntervalMs ? `${Math.round(pool.checkIntervalMs / 60000)} 分钟` : '定时';
+  $('#poolBadge').textContent = pool.autoClean ? `自动维护 · 每 ${interval}` : '已启用';
+  $('#poolMeta').textContent = `${Number(pool.nodeCount || 0).toLocaleString('zh-CN')} 个节点 · 更新 ${formatTime(pool.lastRefresh)}`;
+  $('#poolSummary').textContent = pool.error
+    ? `VPN 池异常：${pool.error}`
+    : '导入时清洗去重，定时检测后自动删除不可用节点，只保留可用代理。';
+  $('#poolRefresh').disabled = Boolean(pool.refreshing);
+}
+
 function keepAvailableNodes() {
   if ($('#keepAvailable').disabled) return;
   const removedIds = new Set(state.filtered.filter(isFullyFailed).map(node => node.id));
@@ -1000,6 +1039,20 @@ $('#copyFiltered').addEventListener('click', () => copyLinks(state.filtered));
 $('#testSelected').addEventListener('click', () => runTest(selectedNodes()));
 $('#testFiltered').addEventListener('click', () => runTest(state.filtered));
 $('#keepAvailable').addEventListener('click', keepAvailableNodes);
+$('#poolRefresh').addEventListener('click', async () => {
+  const button = $('#poolRefresh');
+  button.disabled = true;
+  try {
+    const result = await (await request('/api/pool/refresh', { method: 'POST' })).json();
+    await loadPoolStatus();
+    if (state.scope === 'pool') await loadNodes();
+    showToast(result.message || 'VPN 池已更新');
+  } catch (error) {
+    showToast(error.message || '更新 VPN 池失败', true);
+  } finally {
+    button.disabled = false;
+  }
+});
 $('#autoCleanup').addEventListener('change', event => {
   state.autoCleanup = event.target.checked;
   localStorage.setItem('autoCleanup', state.autoCleanup ? '1' : '0');
@@ -1138,7 +1191,7 @@ applyTheme(state.theme, false);
 makeTable();
 $('#autoCleanup').checked = state.autoCleanup;
 applyFilters();
-Promise.all([loadNodes(), loadStatus(), loadNetwork(), loadSubscriptionUrl()]);
+Promise.all([loadNodes(), loadStatus(), loadNetwork(), loadSubscriptionUrl(), loadPoolStatus()]);
 setInterval(async () => {
   if (pollBusy || document.visibilityState === 'hidden') return;
   pollBusy = true;
@@ -1148,6 +1201,7 @@ setInterval(async () => {
     const wasRefreshing = state.refreshing;
     const previousVersion = state.status?.version;
     await loadStatus();
+    void loadPoolStatus();
     if (scope !== state.scope) return;
     if (wasTesting || state.testing || wasRefreshing && !state.refreshing || (state.scope === 'all' && state.legacyLoading) || previousVersion !== state.status?.version) await loadNodes();
     if (wasTesting && !state.testing && state.autoCleanup && !state.cleaning) {
