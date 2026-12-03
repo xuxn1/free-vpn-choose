@@ -4,7 +4,7 @@ const YAML = require('yaml');
 const { parseLink } = require('./links');
 
 const MAX_SUBSCRIPTION_BYTES = 10 * 1024 * 1024;
-const CLASH_TYPES = new Set(['ss', 'vless', 'vmess', 'trojan', 'hysteria2', 'hy2']);
+const CLASH_TYPES = new Set(['ss', 'vless', 'vmess', 'trojan', 'hysteria2', 'hy2', 'socks5', 'http']);
 
 function canonicalJson(value) {
   if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
@@ -24,7 +24,11 @@ function nodeFromClash(value, source) {
   // Names change while probing, so references to another proxy cannot be kept.
   if (value['dialer-proxy']) return null;
   const credential = ['vless', 'vmess'].includes(type) ? 'uuid' : 'password';
-  if (!['string', 'number'].includes(typeof value[credential]) || String(value[credential]).length === 0) return null;
+  // socks5 / http 代理允许无认证，因此不强制要求凭据字段。
+  const credentialOptional = ['socks5', 'http'].includes(type);
+  if (!credentialOptional) {
+    if (!['string', 'number'].includes(typeof value[credential]) || String(value[credential]).length === 0) return null;
+  }
   if (type === 'ss' && (typeof value.cipher !== 'string' || !value.cipher)) return null;
   let clashProxy;
   try {
@@ -37,15 +41,22 @@ function nodeFromClash(value, source) {
   const protocol = type === 'hysteria2' || type === 'hy2' ? 'hy2' : type;
   const name = typeof value.name === 'string' && value.name.trim()
     ? value.name.trim() : `${protocol.toUpperCase()} ${host}:${port}`;
-  clashProxy.name = name;
-  clashProxy.type = protocol === 'hy2' ? 'hysteria2' : type;
-  clashProxy.server = host;
-  clashProxy.port = port;
-  clashProxy[credential] = String(value[credential]);
   const flag = name.match(/[\u{1F1E6}-\u{1F1FF}]{2}/u);
   const country = flag
     ? [...flag[0]].map(part => String.fromCharCode(part.codePointAt(0) - 0x1f1e6 + 65)).join('')
     : null;
+  const proxyCredentials = ['socks5', 'http'].includes(type)
+    ? {
+      username: typeof value.username === 'string' ? value.username : '',
+      password: typeof value.password === 'string' ? value.password : '',
+      tls: value.tls === true,
+    }
+    : null;
+  clashProxy.name = name;
+  clashProxy.type = protocol === 'hy2' ? 'hysteria2' : type;
+  clashProxy.server = host;
+  clashProxy.port = port;
+  if (!credentialOptional) clashProxy[credential] = String(value[credential]);
   return {
     id: crypto.createHash('sha256').update(`clash:${canonicalJson(clashProxy)}`).digest('hex'),
     name,
@@ -58,6 +69,7 @@ function nodeFromClash(value, source) {
     source,
     link: null,
     clashProxy,
+    proxyCredentials,
     legacy: false,
     tests: { google: null, telegram: null, cloudflare: null },
   };
@@ -92,4 +104,4 @@ function parseSubscription(text, source = '自定义订阅') {
   return [...new Map(nodes.map(node => [node.id, node])).values()];
 }
 
-module.exports = { parseSubscription, nodeFromClash, MAX_SUBSCRIPTION_BYTES };
+module.exports = { parseSubscription, nodeFromClash, canonicalJson, MAX_SUBSCRIPTION_BYTES };

@@ -140,6 +140,7 @@ a { color: inherit; }
 .pool-info span { font-size: 11px; color: var(--text-muted); }
 .pool-badge { font-size: 10px; font-weight: 600; color: var(--primary-dark); background: var(--primary-soft); border-radius: 20px; padding: 2px 8px; }
 .pool-actions { display: flex; align-items: center; gap: 10px; }
+.factory-actions { flex-wrap: wrap; justify-content: flex-end; }
 .pool-meta { font-size: 11px; color: var(--text-muted); white-space: nowrap; }
 
 .controls { padding: 0; }

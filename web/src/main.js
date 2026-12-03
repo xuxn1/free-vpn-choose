@@ -95,7 +95,11 @@ const state = {
   subscriptionEnabled: false,
   autoCleanup: localStorage.getItem('autoCleanup') === '1',
   cleaning: false,
-  poolStatus: null
+  poolStatus: null,
+  factory: null,
+  factoryBusy: false,
+  egress: null,
+  egressBusy: false
 };
 
 let table;
@@ -175,6 +179,44 @@ document.querySelector('#app').innerHTML = `
           <div class="pool-actions">
             <span class="pool-meta" id="poolMeta">--</span>
             <button class="button button-quiet" type="button" id="poolRefresh" title="重新拉取 VPN 池订阅"><i data-lucide="refresh-cw"></i><span>更新池</span></button>
+          </div>
+        </section>
+
+        <section class="pool-card factory-card card" id="egressCard" aria-label="本地代理出口" hidden>
+          <div class="pool-info">
+            <i data-lucide="network" aria-hidden="true"></i>
+            <div>
+              <strong>本地代理出口 <span class="pool-badge" id="egressBadge">未启动</span></strong>
+              <span id="egressSummary">用 Mihomo 把当前节点暴露为本机 socks5:// 与 http:// 代理地址，可直接复制给其他客户端。</span>
+            </div>
+          </div>
+          <div class="pool-actions factory-actions">
+            <span class="pool-meta" id="egressMeta">--</span>
+            <button class="button button-quiet" type="button" id="egressStart" title="启动本地 socks5/http 出口"><i data-lucide="play"></i><span>启动出口</span></button>
+            <button class="button button-quiet" type="button" id="egressStop" title="停止本地出口"><i data-lucide="square"></i><span>停止</span></button>
+            <button class="button button-quiet" type="button" id="copyEgressSocks" title="复制 socks5:// 代理地址"><i data-lucide="copy"></i><span>复制 SOCKS5</span></button>
+            <button class="button button-quiet" type="button" id="copyEgressHttp" title="复制 http:// 代理地址"><i data-lucide="copy"></i><span>复制 HTTP</span></button>
+            <button class="button button-quiet" type="button" id="copyEgressSubscription" title="复制本地出口的代理订阅（Base64）"><i data-lucide="clipboard"></i><span>复制订阅</span></button>
+          </div>
+        </section>
+
+        <section class="pool-card factory-card card" id="factoryCard" aria-label="IP 库与节点工厂" hidden>
+          <div class="pool-info">
+            <i data-lucide="boxes" aria-hidden="true"></i>
+            <div>
+              <strong>IP 库 · 节点工厂 <span class="pool-badge" id="factoryBadge">自动填充</span></strong>
+              <span id="factorySummary">采集 CF 优选 IP 与反代 IP，从现有 CF 节点派生入口变体，测速合格后自动加入 VPN 池。</span>
+            </div>
+          </div>
+          <div class="pool-actions factory-actions">
+            <span class="pool-meta" id="factoryMeta">--</span>
+            <label class="auto-clean-toggle" title="按间隔从 IP 库派生节点，测速合格后加入 VPN 池">
+              <input type="checkbox" id="factoryToggle" /><span>自动填充</span>
+            </label>
+            <button class="button button-quiet" type="button" id="libraryRefresh" title="重新拉取 CF 段与反代 IP 池"><i data-lucide="refresh-cw"></i><span>刷新 IP 库</span></button>
+            <button class="button button-quiet" type="button" id="factoryRun" title="立即生成一轮候选并测速"><i data-lucide="zap"></i><span>立即生成</span></button>
+            <button class="button button-quiet" type="button" id="copyProxyIps" title="复制反代 IP 列表，供 edgetunnel 的 PROXYIP 使用"><i data-lucide="copy"></i><span>复制反代 IP</span></button>
+            <button class="button button-quiet" type="button" id="factoryPurge" title="移除全部工厂派生节点"><i data-lucide="trash-2"></i><span>清空工厂</span></button>
           </div>
         </section>
 
@@ -258,6 +300,7 @@ document.querySelector('#app').innerHTML = `
               <div class="menu-divider"></div>
               <button type="button" data-copy-export="base64"><span>复制 Base64 订阅</span></button>
               <button type="button" data-copy-export="clash"><span>复制 Clash YAML</span></button>
+              <button type="button" data-copy-export="proxy"><span>复制代理地址列表</span><small>TXT · socks5:// 与 http://</small></button>
             </div>
           </div>
         </div>
@@ -296,6 +339,7 @@ document.querySelector('#app').innerHTML = `
         <label class="format-option"><input type="radio" name="exportFormat" value="links" checked /><span class="format-icon"><i data-lucide="link-2"></i></span><span><strong>原始链接</strong><small>TXT · v2rayN 直接导入</small></span></label>
         <label class="format-option"><input type="radio" name="exportFormat" value="base64" /><span class="format-icon"><i data-lucide="clipboard"></i></span><span><strong>Base64 订阅</strong><small>TXT · 订阅地址内容</small></span></label>
         <label class="format-option"><input type="radio" name="exportFormat" value="clash" /><span class="format-icon"><i data-lucide="file-code"></i></span><span><strong>Clash 配置</strong><small>YAML · 兼容节点</small></span></label>
+        <label class="format-option"><input type="radio" name="exportFormat" value="proxy" /><span class="format-icon"><i data-lucide="network"></i></span><span><strong>代理地址列表</strong><small>TXT · socks5:// 与 http://</small></span></label>
       </div>
       <div class="modal-footer">
         <button class="button button-quiet" type="button" id="exportDialogCancel">取消</button>
@@ -626,6 +670,186 @@ function renderPoolStatus() {
   $('#poolRefresh').disabled = Boolean(pool.refreshing);
 }
 
+async function loadEgressStatus() {
+  try {
+    state.egress = await (await request('/api/egress/status')).json();
+  } catch {
+    state.egress = null;
+  }
+  renderEgressStatus();
+}
+
+function renderEgressStatus() {
+  const egress = state.egress;
+  const available = egress && typeof egress.available === 'boolean';
+  $('#egressCard').hidden = !available;
+  if (!available) return;
+  const busy = state.egressBusy;
+  const addresses = egress.addresses || null;
+  $('#egressBadge').textContent = busy ? '启动中' : egress.running ? '运行中' : '未启动';
+  $('#egressSummary').textContent = egress.error
+    ? `本地出口异常：${egress.error}`
+    : '用 Mihomo 把当前节点暴露为本机 socks5:// 与 http:// 代理地址，可直接复制给其他客户端。';
+  $('#egressMeta').textContent = egress.running
+    ? `${egress.nodeCount || 0} 个节点 · ${addresses?.socks || ''}`
+    : '未启动';
+  $('#egressStart').disabled = busy || egress.running || egress.available === false;
+  $('#egressStop').disabled = busy || !egress.running;
+  $('#copyEgressSocks').disabled = busy || !addresses;
+  $('#copyEgressHttp').disabled = busy || !addresses;
+  $('#copyEgressSubscription').disabled = busy || !addresses;
+}
+
+async function startEgress() {
+  if (state.egressBusy) return;
+  state.egressBusy = true;
+  renderEgressStatus();
+  try {
+    const scope = state.scope === 'custom' ? 'custom' : state.scope === 'pool' ? 'pool' : 'active';
+    const ids = state.selectedIds.size ? [...state.selectedIds] : null;
+    state.egress = await (await request('/api/egress/start', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ scope, ids })
+    })).json();
+    showToast(state.egress.error ? state.egress.error : '本地出口已启动');
+  } catch (error) {
+    showToast(error.message || '启动本地出口失败', true);
+  } finally {
+    state.egressBusy = false;
+    renderEgressStatus();
+  }
+}
+
+async function stopEgress() {
+  state.egressBusy = true;
+  renderEgressStatus();
+  try {
+    state.egress = await (await request('/api/egress/stop', { method: 'POST' })).json();
+    showToast('本地出口已停止');
+  } catch (error) {
+    showToast(error.message || '停止本地出口失败', true);
+  } finally {
+    state.egressBusy = false;
+    renderEgressStatus();
+  }
+}
+
+async function copyEgressAddress(kind) {
+  const addresses = state.egress?.addresses;
+  if (!addresses) return;
+  try {
+    await navigator.clipboard.writeText(addresses[kind]);
+    showToast(`已复制 ${addresses[kind]}`);
+  } catch {
+    showToast('复制失败，请检查剪贴板权限', true);
+  }
+}
+
+async function copyEgressSubscription() {
+  try {
+    const response = await request('/api/egress/subscription?format=base64');
+    await navigator.clipboard.writeText(await response.text());
+    showToast('已复制本地出口代理订阅');
+  } catch (error) {
+    showToast(error.message || '复制失败', true);
+  }
+}
+
+async function loadFactoryStatus() {
+  try {
+    state.factory = await (await request('/api/factory/status')).json();
+  } catch {
+    state.factory = null;
+  }
+  renderFactoryStatus();
+}
+
+function renderFactoryStatus() {
+  const factory = state.factory;
+  const available = factory && typeof factory.enabled === 'boolean';
+  $('#factoryCard').hidden = !available;
+  if (!available) return;
+  const library = factory.library || {};
+  const entry = library.entry || {};
+  const proxy = library.proxy || {};
+  const target = Number(factory.targetSize) || 0;
+  const poolCount = Number(factory.poolCount) || 0;
+  const derived = Number(factory.derivedCount) || 0;
+  const last = factory.last || null;
+  const busy = Boolean(factory.running) || state.factoryBusy;
+  $('#factoryBadge').textContent = busy ? '生成中' : factory.enabled ? '自动填充' : '已暂停';
+  const problems = [entry.error, proxy.error].filter(Boolean);
+  $('#factorySummary').textContent = problems.length
+    ? `IP 库异常：${problems[0]}`
+    : '采集 CF 优选 IP 与反代 IP，从现有 CF 节点派生入口变体，测速合格后自动加入 VPN 池。';
+  let meta = `池 ${poolCount}/${target} · 工厂 ${derived}`;
+  if (last && Number(last.promoted)) meta += ` · 上轮 +${Number(last.promoted)}`;
+  if (factory.lastRun) meta += ` · ${formatTime(factory.lastRun)}`;
+  $('#factoryMeta').textContent = meta;
+  $('#factoryToggle').checked = Boolean(factory.enabled);
+  $('#factoryToggle').disabled = busy;
+  $('#factoryRun').disabled = busy || !factory.enabled || state.testing || state.status?.probeAvailable === false;
+  $('#libraryRefresh').disabled = busy;
+  $('#copyProxyIps').disabled = !(Number(proxy.total) > 0);
+  $('#factoryPurge').disabled = busy || derived === 0;
+}
+
+async function refreshIpLibrary() {
+  const button = $('#libraryRefresh');
+  button.disabled = true;
+  try {
+    const status = await (await request('/api/ip-library/refresh', { method: 'POST' })).json();
+    if (state.factory) state.factory.library = status;
+    showToast('IP 库已刷新');
+    await loadFactoryStatus();
+  } catch (error) {
+    showToast(`刷新 IP 库失败：${error.message}`, true);
+  } finally {
+    button.disabled = false;
+  }
+}
+
+async function runFactoryNow() {
+  if (state.factoryBusy) return;
+  state.factoryBusy = true;
+  renderFactoryStatus();
+  try {
+    const result = await (await request('/api/factory/run', { method: 'POST' })).json();
+    showToast(result.message || '已开始生成');
+    await loadFactoryStatus();
+  } catch (error) {
+    showToast(error.message || '生成失败', true);
+  } finally {
+    state.factoryBusy = false;
+    renderFactoryStatus();
+  }
+}
+
+async function copyProxyIps() {
+  try {
+    const data = await (await request('/api/ip-library/proxyips?limit=1000')).json();
+    const items = Array.isArray(data.items) ? data.items : [];
+    if (!items.length) return showToast('反代 IP 池为空', true);
+    await navigator.clipboard.writeText(items.map(item => `${item.ip}:${item.port}`).join('\n'));
+    showToast(`已复制 ${items.length.toLocaleString('zh-CN')} 个反代 IP`);
+  } catch (error) {
+    showToast(`复制失败：${error.message}`, true);
+  }
+}
+
+async function purgeFactoryNodes() {
+  if (!window.confirm('确定移除全部工厂派生节点？VPN 池中的其他节点不受影响。')) return;
+  try {
+    const result = await (await request('/api/factory/purge', { method: 'POST' })).json();
+    showToast(result.message || '已清空工厂节点');
+    await loadFactoryStatus();
+    if (state.scope === 'pool') await loadNodes();
+  } catch (error) {
+    showToast(error.message || '清空失败', true);
+  }
+}
+
 function keepAvailableNodes() {
   if ($('#keepAvailable').disabled) return;
   const removedIds = new Set(state.filtered.filter(isFullyFailed).map(node => node.id));
@@ -721,6 +945,8 @@ function renderStatus() {
   $('#testSelected').disabled ||= busy;
   renderSubscriptionControls();
   renderCleanupButton();
+  renderFactoryStatus();
+  renderEgressStatus();
 }
 
 function renderSubscriptionControls() {
@@ -922,7 +1148,10 @@ async function exportNodes(format, copy = false, ids = null) {
     }
     const omitted = Number(response.headers.get('X-Export-Omitted') || 0);
     const verb = copy ? '已复制' : '已导出';
-    showToast(omitted ? `${verb} ${nodes.length - omitted} 条，${omitted} 条${format === 'clash' ? '格式不兼容' : '请使用 Clash YAML 导出'}` : `${verb} ${nodes.length.toLocaleString('zh-CN')} 条节点`);
+    const hint = format === 'clash'
+      ? '格式不兼容'
+      : format === 'proxy' ? '不是 socks5/http 代理节点' : '请使用 Clash YAML 导出';
+    showToast(omitted ? `${verb} ${nodes.length - omitted} 条，${omitted} 条${hint}` : `${verb} ${nodes.length.toLocaleString('zh-CN')} 条节点`);
   } catch (error) {
     showToast(`${copy ? '复制' : '导出'}失败：${error.message}`, true);
   } finally {
@@ -1057,6 +1286,30 @@ $('#autoCleanup').addEventListener('change', event => {
   state.autoCleanup = event.target.checked;
   localStorage.setItem('autoCleanup', state.autoCleanup ? '1' : '0');
 });
+$('#factoryToggle').addEventListener('change', async event => {
+  const enabled = event.target.checked;
+  try {
+    state.factory = await (await request('/api/factory/enabled', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled })
+    })).json();
+    showToast(enabled ? '已开启自动填充' : '已暂停自动填充');
+  } catch (error) {
+    event.target.checked = !enabled;
+    showToast(`切换失败：${error.message}`, true);
+  }
+  renderFactoryStatus();
+});
+$('#libraryRefresh').addEventListener('click', refreshIpLibrary);
+$('#factoryRun').addEventListener('click', runFactoryNow);
+$('#copyProxyIps').addEventListener('click', copyProxyIps);
+$('#factoryPurge').addEventListener('click', purgeFactoryNodes);
+$('#egressStart').addEventListener('click', startEgress);
+$('#egressStop').addEventListener('click', stopEgress);
+$('#copyEgressSocks').addEventListener('click', () => copyEgressAddress('socks'));
+$('#copyEgressHttp').addEventListener('click', () => copyEgressAddress('http'));
+$('#copyEgressSubscription').addEventListener('click', copyEgressSubscription);
 $('#copySubscriptionUrl').addEventListener('click', async () => {
   if (!state.subscriptionUrl) return;
   try {
@@ -1191,7 +1444,7 @@ applyTheme(state.theme, false);
 makeTable();
 $('#autoCleanup').checked = state.autoCleanup;
 applyFilters();
-Promise.all([loadNodes(), loadStatus(), loadNetwork(), loadSubscriptionUrl(), loadPoolStatus()]);
+Promise.all([loadNodes(), loadStatus(), loadNetwork(), loadSubscriptionUrl(), loadPoolStatus(), loadFactoryStatus(), loadEgressStatus()]);
 setInterval(async () => {
   if (pollBusy || document.visibilityState === 'hidden') return;
   pollBusy = true;
@@ -1202,6 +1455,8 @@ setInterval(async () => {
     const previousVersion = state.status?.version;
     await loadStatus();
     void loadPoolStatus();
+    void loadFactoryStatus();
+    void loadEgressStatus();
     if (scope !== state.scope) return;
     if (wasTesting || state.testing || wasRefreshing && !state.refreshing || (state.scope === 'all' && state.legacyLoading) || previousVersion !== state.status?.version) await loadNodes();
     if (wasTesting && !state.testing && state.autoCleanup && !state.cleaning) {

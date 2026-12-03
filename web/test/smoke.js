@@ -123,6 +123,17 @@ try {
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, permissions: ['clipboard-read', 'clipboard-write'] });
   page = await context.newPage();
   page.on('pageerror', error => errors.push(error.message));
+  const factoryStatus = (enabled = true) => ({
+    enabled, running: false, sourceName: '优选IP工厂', targetSize: 200, poolCount: 2, derivedCount: 1,
+    intervalMs: 600000, lastRun: new Date().toISOString(), last: { promoted: 1 },
+    totals: { minted: 1, promoted: 1 }, error: null, reason: 'ready',
+    library: {
+      enabled: true,
+      entry: { ranges: 68, source: 'stub', error: null },
+      proxy: { domains: 1, total: 2, regions: [{ domain: 'proxyip.hk.test', region: 'hk', count: 2, error: null }], error: null },
+      preferred: { sources: 0, count: 0, error: null },
+    },
+  });
   await page.route('**/api/**', async route => {
     const url = new URL(route.request().url());
     const path = url.pathname;
@@ -162,6 +173,29 @@ try {
       body = { enabled: true, url: 'https://static.v2rayshare.net/2026/09/20260926.txt', name: 'VPN 池', nodeCount: 1, lastRefresh: new Date().toISOString(), error: null, refreshing: false, autoClean: true, checkIntervalMs: 600000 };
     } else if (path === '/api/pool/refresh') {
       body = { message: 'VPN 池已更新', count: 1, lastRefresh: new Date().toISOString() };
+    } else if (path === '/api/factory/status') {
+      body = factoryStatus();
+    } else if (path === '/api/ip-library') {
+      body = factoryStatus().library;
+    } else if (path === '/api/ip-library/proxyips') {
+      body = { region: 'all', total: 1, items: [{ ip: '104.16.1.1', port: 443, region: 'global' }] };
+    } else if (path === '/api/ip-library/refresh') {
+      body = factoryStatus().library;
+    } else if (path === '/api/factory/enabled') {
+      body = factoryStatus(Boolean(requestBody?.enabled));
+    } else if (path === '/api/factory/run') {
+      body = { message: '已开始生成并测速' };
+    } else if (path === '/api/factory/purge') {
+      body = { message: '已移除 1 个工厂节点', removed: 1 };
+    } else if (path === '/api/egress/status') {
+      body = { available: true, running: false, nodeCount: 0, addresses: null, error: null };
+    } else if (path === '/api/egress/start') {
+      body = { available: true, running: true, nodeCount: 1, addresses: { socks: 'socks5://127.0.0.1:10801', http: 'http://127.0.0.1:10802' }, error: null };
+    } else if (path === '/api/egress/stop') {
+      body = { available: true, running: false, nodeCount: 0, addresses: null, error: null };
+    } else if (path === '/api/export' && requestBody?.format === 'proxy') {
+      await route.fulfill({ status: 200, contentType: 'text/plain', body: 'socks5://u:p@1.2.3.4:1080#HK\n' });
+      return;
     } else if (path === '/api/cleanup-failed') {
       body = { message: '已删除 2 条失败节点', removed: 2 };
     } else body = { message: '已开始测速' };
@@ -193,6 +227,28 @@ try {
   await page.waitForFunction(() => document.querySelector('#toast').textContent.includes('VPN 池已更新'));
   await page.locator('[data-scope="active"]').click();
   await page.waitForFunction(() => document.querySelector('#metricTotal').textContent === '3');
+
+  await page.locator('#factoryCard:not([hidden])').waitFor();
+  assert.match(await page.locator('#factoryBadge').textContent(), /自动填充/);
+  assert.match(await page.locator('#factoryMeta').textContent(), /池 2\/200 · 工厂 1/);
+  await page.locator('#copyProxyIps').click();
+  await page.waitForFunction(() => document.querySelector('#toast').textContent.includes('反代 IP'));
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), '104.16.1.1:443');
+  await page.locator('#factoryRun').click();
+  await page.waitForFunction(() => document.querySelector('#toast').textContent.includes('已开始生成'));
+  await page.locator('#factoryToggle').uncheck();
+  assert.equal(apiCalls.find(call => call.path === '/api/factory/enabled')?.body.enabled, false);
+
+  await page.locator('#egressCard:not([hidden])').waitFor();
+  assert.match(await page.locator('#egressBadge').textContent(), /未启动/);
+  await page.locator('#egressStart').click();
+  await page.waitForFunction(() => document.querySelector('#egressBadge').textContent.includes('运行中'));
+  assert.match(await page.locator('#egressMeta').textContent(), /socks5:\/\/127\.0\.0\.1:10801/);
+  await page.locator('#copyEgressSocks').click();
+  await page.waitForFunction(() => document.querySelector('#toast').textContent.includes('socks5://'));
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), 'socks5://127.0.0.1:10801');
+  await page.locator('#egressStop').click();
+  await page.waitForFunction(() => document.querySelector('#egressBadge').textContent.includes('未启动'));
 
   await page.locator('#searchInput').fill('东京');
   await page.waitForFunction(() => document.querySelector('#tableCount').textContent.startsWith('1 条'));

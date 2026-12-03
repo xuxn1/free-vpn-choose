@@ -2,7 +2,9 @@ const crypto = require('node:crypto');
 const net = require('node:net');
 const YAML = require('yaml');
 
-const PROTOCOLS = new Set(['vless', 'trojan', 'vmess', 'ss', 'hy2', 'hysteria2']);
+const PROTOCOLS = new Set(['vless', 'trojan', 'vmess', 'ss', 'hy2', 'hysteria2', 'socks5', 'http', 'https']);
+const PROXY_PROTOCOLS = new Set(['socks5', 'http', 'https']);
+const PROXY_DEFAULT_PORTS = { socks5: 1080, http: 80, https: 443 };
 const SS_CIPHERS = new Set([
   'aes-128-gcm',
   'aes-192-gcm',
@@ -38,6 +40,35 @@ function parseUrl(raw) {
   const port = parsePort(url.port);
   if (!host || !port) return null;
   return { url, host, port, name: decode(url.hash.slice(1)) };
+}
+
+// socks5:// 与 http(s):// 代理：http(s) 必须显式带端口，避免把订阅里的普通网址当成节点。
+function parseProxyUrl(raw) {
+  let url;
+  try {
+    url = new URL(raw);
+  } catch {
+    return null;
+  }
+  const scheme = url.protocol.replace(':', '').toLowerCase();
+  if (!PROXY_PROTOCOLS.has(scheme)) return null;
+  const host = url.hostname.replace(/^\[|\]$/g, '');
+  const explicit = url.port ? parsePort(url.port) : null;
+  if (scheme !== 'socks5' && !explicit) return null;
+  const port = explicit || PROXY_DEFAULT_PORTS[scheme];
+  if (!host || !port) return null;
+  const username = decode(url.username);
+  const password = decode(url.password);
+  return {
+    url,
+    host,
+    port,
+    name: decode(url.hash.slice(1)),
+    username,
+    password,
+    scheme,
+    explicitPort: Boolean(explicit),
+  };
 }
 
 function parseVmess(raw) {
@@ -103,10 +134,15 @@ function parseLink(raw, source, legacy = false) {
 
   let parsed;
   try {
-    parsed = protocol === 'vmess' ? parseVmess(link) : protocol === 'ss' ? parseSs(link) : parseUrl(link);
+    parsed = protocol === 'vmess' ? parseVmess(link)
+      : protocol === 'ss' ? parseSs(link)
+        : PROXY_PROTOCOLS.has(protocol) ? parseProxyUrl(link)
+          : parseUrl(link);
   } catch {
     parsed = null;
   }
+  // 代理协议解析失败时直接跳过，避免普通网页链接混进节点列表。
+  if (!parsed && PROXY_PROTOCOLS.has(protocol)) return null;
   if (!parsed) {
     const fragment = link.includes('#') ? decode(link.slice(link.lastIndexOf('#') + 1)) : '';
     const authority = link.slice(link.indexOf('://') + 3).split(/[/?#]/, 1)[0];
@@ -143,6 +179,9 @@ function parseLink(raw, source, legacy = false) {
     source,
     link,
     legacy: Boolean(legacy),
+    proxyCredentials: PROXY_PROTOCOLS.has(protocol)
+      ? { username: parsed.username || '', password: parsed.password || '', tls: protocol === 'https' }
+      : null,
     tests: { google: null, telegram: null, cloudflare: null },
   };
 }
@@ -197,6 +236,17 @@ function toClashProxy(node) {
   const name = node.name || `${node.protocol} ${node.host}:${node.port}`;
   const common = { name, server: node.host, port: node.port };
   if (!common.server || !parsePort(common.port)) return null;
+
+  // socks5 / http(s) 代理：Clash 原生支持这三类出站。
+  if (['socks5', 'http', 'https'].includes(node.protocol)) {
+    const parsed = parseProxyUrl(node.link);
+    if (!parsed) return null;
+    const proxy = { ...common, type: node.protocol === 'https' ? 'http' : node.protocol };
+    if (parsed.username) proxy.username = parsed.username;
+    if (parsed.password) proxy.password = parsed.password;
+    if (node.protocol === 'https') proxy.tls = true;
+    return proxy;
+  }
 
   try {
     if (node.protocol === 'ss') {
@@ -295,4 +345,4 @@ function exportClash(nodes) {
   return { content: YAML.stringify({ proxies }), included: proxies.length, omitted };
 }
 
-module.exports = { parseLink, toClashProxy, exportClash };
+module.exports = { parseLink, toClashProxy, exportClash, parseProxyUrl, PROXY_PROTOCOLS };

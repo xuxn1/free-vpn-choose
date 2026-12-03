@@ -14,7 +14,9 @@ const PAGES_BASE = 'https://hidashimora.github.io/free-vpn-anti-rkn/configs/';
 const CDN_BASE = 'https://cdn.jsdelivr.net/gh/Hidashimora/free-vpn-anti-rkn@main/configs/';
 const CACHE_FILE = path.resolve(cacheDir || path.join(__dirname, '..', '.cache'), 'sources.json');
 const POOL_CACHE_FILE = path.resolve(cacheDir || path.join(__dirname, '..', '.cache'), 'vpn-pool.json');
-const PROTOCOL_LINE = /^(?:vless|vmess|trojan|ss|hy2|hysteria2):\/\//i;
+const PROTOCOL_LINE = /^(?:vless|vmess|trojan|ss|hy2|hysteria2|socks5):\/\//i;
+// http(s) 代理只有在显式带端口时才算节点，普通网页链接会被忽略。
+const HTTP_PROXY_LINE = /^https?:\/\/[^\s/?#@]+(?::\d{1,5})(?:\/[^\s]*)?(?:#\S*)?$/i;
 
 const activeFiles = [];
 for (let i = 1; i <= 26; i += 1) activeFiles.push(`${i}.1.txt`, `${i}.2.txt`);
@@ -62,7 +64,8 @@ async function mapLimited(items, limit, callback) {
 }
 
 function extractLinks(text) {
-  return text.split(/\r?\n/).map(line => line.trim()).filter(line => PROTOCOL_LINE.test(line));
+  return text.split(/\r?\n/).map(line => line.trim())
+    .filter(line => PROTOCOL_LINE.test(line) || HTTP_PROXY_LINE.test(line));
 }
 
 class SourceStore {
@@ -88,6 +91,7 @@ class SourceStore {
     this.customLastRefresh = null;
     this.customSourceError = null;
     this.customCacheFile = options.customCacheFile || path.join(path.dirname(CACHE_FILE), 'subscriptions.json');
+    this.ready = false;
     // VPN 池：单独维护的精选节点，定时检测后只保留可用节点。
     this.poolNodes = [];
     this.poolNodeById = new Map();
@@ -95,6 +99,62 @@ class SourceStore {
     this.poolRefreshing = false;
     this.poolError = null;
     this.poolCacheFile = options.poolCacheFile || POOL_CACHE_FILE;
+    // 节点工厂：每轮测速期间的临时候选，测速合格后晋升进 VPN 池。
+    this.candidateNodes = [];
+    this.candidateById = new Map();
+  }
+
+  registerCandidates(nodes) {
+    this.candidateNodes = Array.isArray(nodes) ? nodes : [];
+    this.candidateById = new Map(this.candidateNodes.map(node => [node.id, node]));
+    for (const [id, node] of this.candidateById) this.nodeById.set(id, node);
+    this.version += 1;
+  }
+
+  releaseCandidates() {
+    for (const id of this.candidateById.keys()) {
+      // 已晋升进池的节点必须保留在索引里。
+      if (!this.poolNodeById.has(id)) this.nodeById.delete(id);
+    }
+    this.candidateNodes = [];
+    this.candidateById = new Map();
+    this.version += 1;
+  }
+
+  promoteDerived(nodes) {
+    let promoted = 0;
+    for (const node of nodes) {
+      if (!node?.id || !node.host) continue;
+      if (this.poolNodeById.has(node.id)) continue;
+      const entry = {
+        ...node,
+        source: config.mintSourceName,
+        sources: [config.mintSourceName],
+        derived: true,
+      };
+      this.poolNodes.push(entry);
+      this.poolNodeById.set(entry.id, entry);
+      this.nodeById.set(entry.id, entry);
+      promoted += 1;
+    }
+    if (promoted) {
+      this.version += 1;
+      void this.savePool();
+    }
+    return promoted;
+  }
+
+  removeDerived() {
+    const removed = this.poolNodes.filter(node => node.derived);
+    if (!removed.length) return 0;
+    this.poolNodes = this.poolNodes.filter(node => !node.derived);
+    this.poolNodeById = new Map(this.poolNodes.map(node => [node.id, node]));
+    for (const node of removed) {
+      if (this.nodeById.get(node.id) === node) this.nodeById.delete(node.id);
+    }
+    this.version += 1;
+    void this.savePool();
+    return removed.length;
   }
 
   async initializePool() {
@@ -120,8 +180,12 @@ class SourceStore {
       node.ip = old?.ip || node.ip;
       node.country = old?.country || node.country;
       node.city = old?.city || node.city;
-      node.source = config.vpnPoolName;
-      node.sources = [config.vpnPoolName];
+      node.source = node.derived
+        ? (node.source || config.mintSourceName)
+        : config.vpnPoolName;
+      node.sources = node.derived
+        ? (Array.isArray(node.sources) && node.sources.length ? node.sources : [node.source])
+        : [config.vpnPoolName];
       pool.set(node.id, node);
     }
     this.poolNodes = [...pool.values()];
@@ -145,6 +209,15 @@ class SourceStore {
     }
   }
 
+  mergeRefreshedPool(fresh) {
+    const mergedById = new Map(fresh.map(node => [node.id, node]));
+    // 节点工厂晋升的派生节点不属于订阅内容，刷新订阅时必须保留。
+    for (const node of this.poolNodes) {
+      if (node.derived && !mergedById.has(node.id)) mergedById.set(node.id, node);
+    }
+    return [...mergedById.values()];
+  }
+
   async refreshPool() {
     if (this.poolRefreshing || this.controller.signal.aborted || !config.vpnPoolUrl) return;
     this.poolRefreshing = true;
@@ -159,7 +232,8 @@ class SourceStore {
         const old = previous.get(node.id);
         return old ? { ...node, tests: old.tests, ip: old.ip, country: old.country, city: old.city } : node;
       });
-      this.rebuildPool(merged, false);
+      // 节点工厂晋升的派生节点不属于订阅内容，刷新订阅时必须保留。
+      this.rebuildPool(this.mergeRefreshedPool(merged), false);
       this.poolLastRefresh = new Date().toISOString();
       this.poolError = null;
       await this.savePool();
@@ -198,6 +272,7 @@ class SourceStore {
       url: config.vpnPoolUrl || null,
       name: config.vpnPoolName,
       nodeCount: this.poolNodes.length,
+      derivedNodeCount: this.poolNodes.filter(node => node.derived).length,
       lastRefresh: this.poolLastRefresh,
       error: this.poolError,
       refreshing: this.poolRefreshing,
@@ -408,7 +483,17 @@ class SourceStore {
     } catch {
       // A missing or old cache should not prevent a fresh load.
     }
+    this.ready = true;
     if (!this.controller.signal.aborted) void this.refresh();
+  }
+
+  // 首次订阅加载完成前，其它功能（例如本地出口）应等待，避免误判“没有可用节点”。
+  async waitUntilReady(timeoutMs = 10000) {
+    if (this.ready) return;
+    const deadline = Date.now() + timeoutMs;
+    while (!this.ready && Date.now() < deadline) {
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
   }
 
   async saveCache() {
@@ -550,6 +635,7 @@ class SourceStore {
     const combined = new Map(all);
     for (const [id, node] of custom) if (!combined.has(id)) combined.set(id, node);
     for (const [id, node] of this.poolNodeById) if (!combined.has(id)) combined.set(id, node);
+    for (const [id, node] of this.candidateById) combined.set(id, node);
     this.nodeById = combined;
     this.sourceCount = this.activeSources.size + this.legacySources.size;
     this.version += 1;

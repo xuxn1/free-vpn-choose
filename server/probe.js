@@ -85,6 +85,8 @@ class ProbeManager {
     this.abortController = null;
     this.closed = false;
     this.onComplete = null;
+    this.completion = null;
+    this.resolveCompletion = null;
   }
 
   async initialize() {
@@ -124,6 +126,7 @@ class ProbeManager {
     this.mode = mode;
     this.abortController = new AbortController();
     this.error = null;
+    this.completion = new Promise(resolve => { this.resolveCompletion = resolve; });
     const targets = target === 'all' ? Object.keys(TARGETS) : [target];
     this.progress = { done: 0, total: nodes.length * targets.length };
     for (const node of nodes) {
@@ -134,8 +137,17 @@ class ProbeManager {
     }).finally(() => {
       this.testing = false;
       this.feed = null;
+      const resolve = this.resolveCompletion;
+      this.resolveCompletion = null;
+      this.completion = null;
+      if (resolve) resolve();
       if (this.onComplete) this.onComplete({ nodes, targets, error: this.error });
     });
+  }
+
+  // 供节点工厂等待本轮测速结束（onComplete 仍是单播回调，保持向后兼容）。
+  async waitForCompletion() {
+    if (this.testing && this.completion) await this.completion;
   }
 
   setResult(id, target, result) {
